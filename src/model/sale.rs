@@ -1,3 +1,5 @@
+use std::fmt;
+
 use chrono::{DateTime, Utc};
 
 use super::eload::{LoadBrand, PhoneNumber, PromoId};
@@ -77,4 +79,9 @@ pub struct ELoadLine {
     pub load_amount: PriceCents,
     pub price: PriceCents,
     pub status: LoadStatus,
+}
+impl fmt::Display for ELoadLineId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
 }
