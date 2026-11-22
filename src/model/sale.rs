@@ -31,13 +31,12 @@ pub struct Sale {
 pub struct GoodsLine {
     pub product_id: ProductId,
     pub qty: i32,
-    pub unit_cost: PriceCents,
     pub unit_price: PriceCents,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LoadKind {
-    Regular,
+    Regular { amount: PriceCents },
     Promo(PromoId),
 }
 
@@ -67,7 +66,6 @@ pub struct NewELoadLine {
     pub brand: LoadBrand,
     pub kind: LoadKind,
     pub recipient: PhoneNumber,
-    pub load_amount: PriceCents,
     pub price: PriceCents,
 }
 
@@ -77,7 +75,6 @@ pub struct ELoadLine {
     pub brand: LoadBrand,
     pub kind: LoadKind,
     pub recipient: PhoneNumber,
-    pub load_amount: PriceCents,
     pub price: PriceCents,
     pub status: LoadStatus,
 }
