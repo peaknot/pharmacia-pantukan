@@ -1,5 +1,6 @@
 use chrono::{DateTime, NaiveDate, Utc};
 
+use super::money::PriceCents;
 use super::product::ProductId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -9,6 +10,7 @@ pub struct BatchId(pub i64);
 pub struct NewStockBatch {
     pub product_id: ProductId,
     pub qty_received: i32,
+    pub unit_cost: PriceCents,
     pub expiry: Option<NaiveDate>,
     pub received_at: DateTime<Utc>,
 }
@@ -19,6 +21,7 @@ pub struct StockBatch {
     pub product_id: ProductId,
     pub qty_received: i32,
     pub qty_on_hand: i32,
+    pub unit_cost: PriceCents,
     pub expiry: Option<NaiveDate>,
     pub received_at: DateTime<Utc>,
 }

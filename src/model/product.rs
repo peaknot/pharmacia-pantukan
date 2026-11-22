@@ -38,6 +38,7 @@ pub enum CategoryKind {
 pub struct NewProduct {
     pub name: String,
     pub size: Option<String>,
+    pub cost: PriceCents,
     pub price: PriceCents,
     pub category: Category,
     pub status: ProductStatus,
@@ -48,6 +49,7 @@ pub struct Product {
     pub id: ProductId,
     pub name: String,
     pub size: Option<String>,
+    pub cost: PriceCents,
     pub price: PriceCents,
     pub category: Category,
     pub status: ProductStatus,

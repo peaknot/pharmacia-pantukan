@@ -1,8 +1,6 @@
 use std::fmt;
 use thiserror::Error;
 
-use crate::decimal::{self, DecimalParseErr};
-
 use super::money::PriceCents;
 use super::product::ProductStatus;
 
@@ -18,44 +16,6 @@ pub enum LoadBrand {
 pub enum Network {
     Smart,
     Globe,
-}
-
-// Basis points, 0..=10_000 (200 = 2.00%). Built only by try_from or from_bp.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct MarkupRate(u16);
-
-impl MarkupRate {
-    pub const ZERO: Self = Self(0);
-    // BP = Basis points
-    pub const MAX_BP: u16 = 10_000;
-
-    pub fn from_basis_point(bp: u16) -> Option<Self> {
-        (bp <= Self::MAX_BP).then_some(Self(bp))
-    }
-
-    pub fn basis_point(self) -> u16 {
-        self.0
-    }
-}
-impl TryFrom<&str> for MarkupRate {
-    type Error = DecimalParseErr;
-    fn try_from(input: &str) -> Result<Self, Self::Error> {
-        let s = input.trim();
-        decimal::validate_price_input(s)?;
-
-        let (whole_str, maybe_frac_str) = decimal::parse_price_input(s)?;
-
-        let whole_price = decimal::validate_whole_price_str(whole_str)?;
-        let frac = decimal::validate_fraction_str(maybe_frac_str)?;
-
-        let bp = whole_price
-            .checked_mul(100)
-            .and_then(|v| v.checked_add(frac))
-            .ok_or(DecimalParseErr::OutOfRange)?;
-        let bp = u16::try_from(bp).map_err(|_| DecimalParseErr::OutOfRange)?;
-
-        Self::from_basis_point(bp).ok_or(DecimalParseErr::OutOfRange)
-    }
 }
 
 // "09" + 9 digits. Built only by parse, which accepts "0917 123 4567",
@@ -112,7 +72,6 @@ pub struct PromoId(pub i64);
 pub struct NewPromo {
     pub brand: LoadBrand,
     pub code: String,
-    pub description: Option<String>,
     pub load_amount: PriceCents,
     pub price: PriceCents,
     pub status: ProductStatus,
@@ -132,27 +91,6 @@ pub struct Promo {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn markup_parse() {
-        assert_eq!(MarkupRate::try_from("2").unwrap().basis_point(), 200);
-        assert_eq!(MarkupRate::try_from("2.5").unwrap().basis_point(), 250);
-        assert_eq!(MarkupRate::try_from("0").unwrap().basis_point(), 0);
-        assert_eq!(MarkupRate::try_from("100").unwrap().basis_point(), 10_000);
-
-        assert_eq!(
-            MarkupRate::try_from("101"),
-            Err(DecimalParseErr::OutOfRange)
-        );
-        assert_eq!(MarkupRate::try_from("-1"), Err(DecimalParseErr::Negative));
-        assert_eq!(MarkupRate::try_from("x"), Err(DecimalParseErr::NotANumber));
-        assert_eq!(
-            MarkupRate::try_from("1.234"),
-            Err(DecimalParseErr::TooManyDecimals)
-        );
-        assert_eq!(MarkupRate::try_from(""), Err(DecimalParseErr::Empty));
-        assert_eq!(MarkupRate::from_basis_point(10_001), None);
-    }
 
     #[test]
     fn phone_parse() {
