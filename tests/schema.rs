@@ -1,0 +1,611 @@
+use chrono::{DateTime, NaiveDate, Utc};
+use pharmacia_pantukan::db::open_in_memory;
+use pharmacia_pantukan::db::sql_types::{
+    load_kind_from_sql, load_kind_to_sql, load_status_from_sql, load_status_to_sql,
+    sale_status_from_sql, sale_status_to_sql,
+};
+use pharmacia_pantukan::logic;
+use pharmacia_pantukan::model::{
+    BatchId, CategoryKind, ELoadLine, ELoadLineId, GoodsLine, LoadBrand, LoadKind, LoadStatus,
+    MarkupRate, Network, PhoneNumber, PriceCents, ProductId, ProductStatus, PromoId, Sale, SaleId,
+    SaleStatus,
+};
+use rusqlite::{Connection, params};
+
+fn insert_product(
+    conn: &Connection,
+    name: &str,
+    category: CategoryKind,
+    cost_cents: i64,
+    price_cents: i64,
+) -> i64 {
+    conn.execute(
+        "INSERT INTO product (name, category, cost_cents, price_cents) VALUES (?1, ?2, ?3, ?4)",
+        params![name, category, cost_cents, price_cents],
+    )
+    .unwrap();
+    conn.last_insert_rowid()
+}
+
+fn insert_sale(conn: &Connection, status: &str, closed_at: Option<DateTime<Utc>>) -> i64 {
+    conn.execute(
+        "INSERT INTO sale (created_at, status, closed_at) VALUES (?1, ?2, ?3)",
+        params![Utc::now(), status, closed_at],
+    )
+    .unwrap();
+    conn.last_insert_rowid()
+}
+
+#[test]
+fn foreign_keys_enforced() {
+    let conn = open_in_memory().unwrap();
+    let sale_id = insert_sale(&conn, "ongoing", None);
+
+    let err = conn
+        .execute(
+            "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+             VALUES (?1, 9999, 1, 80, 100)",
+            params![sale_id],
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("FOREIGN KEY"));
+}
+
+#[test]
+fn conversions_round_trip() {
+    let conn = open_in_memory().unwrap();
+    let now = Utc::now();
+
+    // Round-trip single-column types via SQLite SELECT ?1
+    let price = PriceCents::try_from("125.50").unwrap();
+
+    let got_price: PriceCents = conn
+        .query_row("SELECT ?1", params![price], |r| r.get(0))
+        .unwrap();
+    assert_eq!(got_price, price);
+
+    let max_price = PriceCents::from_cents(u32::MAX);
+    let got_max_price: PriceCents = conn
+        .query_row("SELECT ?1", params![max_price], |r| r.get(0))
+        .unwrap();
+    assert_eq!(got_max_price, max_price);
+
+    for raw_rate in ["2.5", "150"] {
+        let rate = MarkupRate::try_from(raw_rate).unwrap();
+
+        let got_rate: MarkupRate = conn
+            .query_row("SELECT ?1", params![rate], |r| r.get(0))
+            .unwrap();
+        assert_eq!(got_rate, rate);
+    }
+
+    let phone = PhoneNumber::parse("+639171234567").unwrap();
+
+    let got_phone: PhoneNumber = conn
+        .query_row("SELECT ?1", params![&phone], |r| r.get(0))
+        .unwrap();
+    assert_eq!(got_phone, phone);
+
+    assert_eq!(
+        conn.query_row("SELECT ?1", params![ProductId(7)], |r| r
+            .get::<_, ProductId>(0))
+            .unwrap(),
+        ProductId(7)
+    );
+
+    assert_eq!(
+        conn.query_row("SELECT ?1", params![BatchId(8)], |r| r.get::<_, BatchId>(0))
+            .unwrap(),
+        BatchId(8)
+    );
+
+    assert_eq!(
+        conn.query_row("SELECT ?1", params![SaleId(9)], |r| r.get::<_, SaleId>(0))
+            .unwrap(),
+        SaleId(9)
+    );
+
+    assert_eq!(
+        conn.query_row("SELECT ?1", params![PromoId(10)], |r| r
+            .get::<_, PromoId>(0))
+            .unwrap(),
+        PromoId(10)
+    );
+
+    assert_eq!(
+        conn.query_row("SELECT ?1", params![ELoadLineId(11)], |r| r
+            .get::<_, ELoadLineId>(0))
+            .unwrap(),
+        ELoadLineId(11)
+    );
+
+    for status in [ProductStatus::Active, ProductStatus::Inactive] {
+        let got: ProductStatus = conn
+            .query_row("SELECT ?1", params![status], |r| r.get(0))
+            .unwrap();
+        assert_eq!(got, status);
+    }
+
+    for kind in [
+        CategoryKind::Medicine,
+        CategoryKind::Cosmetics,
+        CategoryKind::Food,
+        CategoryKind::Beverage,
+        CategoryKind::Misc,
+    ] {
+        let got: CategoryKind = conn
+            .query_row("SELECT ?1", params![kind], |r| r.get(0))
+            .unwrap();
+        assert_eq!(got, kind);
+    }
+
+    for brand in [
+        LoadBrand::Smart,
+        LoadBrand::Tnt,
+        LoadBrand::Globe,
+        LoadBrand::Tm,
+    ] {
+        let got: LoadBrand = conn
+            .query_row("SELECT ?1", params![brand], |r| r.get(0))
+            .unwrap();
+        assert_eq!(got, brand);
+    }
+
+    for net in [Network::Smart, Network::Globe] {
+        let got: Network = conn
+            .query_row("SELECT ?1", params![net], |r| r.get(0))
+            .unwrap();
+        assert_eq!(got, net);
+    }
+
+    // Multi-column helpers
+    for sale_status in [
+        SaleStatus::New,
+        SaleStatus::OnGoing,
+        SaleStatus::Paused,
+        SaleStatus::Completed { completed_at: now },
+        SaleStatus::Cancelled { cancelled_at: now },
+    ] {
+        let (s, ts) = sale_status_to_sql(&sale_status);
+        let (s_out, ts_out): (String, Option<DateTime<Utc>>) = conn
+            .query_row("SELECT ?1, ?2", params![s, ts], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(sale_status_from_sql(&s_out, ts_out).unwrap(), sale_status);
+    }
+
+    let load_50 = PriceCents::try_from("50").unwrap();
+
+    // Regular load carries its send amount in both directions
+    let regular = LoadKind::Regular { amount: load_50 };
+    let (promo_id, regular_amount) = load_kind_to_sql(regular);
+    let (got_promo, got_amount): (Option<PromoId>, Option<PriceCents>) = conn
+        .query_row("SELECT ?1, ?2", params![promo_id, regular_amount], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(got_promo, None);
+    assert_eq!(got_amount, Some(load_50));
+    assert_eq!(
+        load_kind_from_sql(got_promo, got_amount.unwrap()).unwrap(),
+        regular
+    );
+
+    // Promo load stores promo_id; load_amount_cents is snapshotted from eload_promo in SQLite
+    let promo = LoadKind::Promo(PromoId(42));
+    let (promo_id, regular_amount) = load_kind_to_sql(promo);
+    let (got_promo, got_amount): (Option<PromoId>, Option<PriceCents>) = conn
+        .query_row("SELECT ?1, ?2", params![promo_id, regular_amount], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(got_promo, Some(PromoId(42)));
+    assert_eq!(got_amount, None);
+    assert_eq!(load_kind_from_sql(got_promo, load_50).unwrap(), promo);
+
+    for load_status in [
+        LoadStatus::Pending,
+        LoadStatus::Sent {
+            at: now,
+            reference: Some("REF99".into()),
+        },
+        LoadStatus::Sent {
+            at: now,
+            reference: None,
+        },
+        LoadStatus::Failed { at: now },
+    ] {
+        let (s, ts, rf) = load_status_to_sql(&load_status);
+        let (s_out, ts_out, rf_out): (String, Option<DateTime<Utc>>, Option<String>) = conn
+            .query_row("SELECT ?1, ?2, ?3", params![s, ts, rf], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(
+            load_status_from_sql(&s_out, ts_out, rf_out).unwrap(),
+            load_status
+        );
+    }
+
+    // Bad values return an error instead of panicking
+    let bad_phone: Result<PhoneNumber, _> =
+        conn.query_row("SELECT 'not-a-phone'", [], |r| r.get(0));
+    assert!(bad_phone.is_err());
+
+    let bad_price: Result<PriceCents, _> = conn.query_row("SELECT -100", [], |r| r.get(0));
+    assert!(bad_price.is_err());
+
+    let overflow_price: Result<PriceCents, _> = conn.query_row(
+        "SELECT ?1",
+        params![i64::from(u32::MAX) + 1],
+        |r| r.get(0),
+    );
+    assert!(overflow_price.is_err());
+
+    let bad_rate: Result<MarkupRate, _> = conn.query_row("SELECT 100001", [], |r| r.get(0));
+    assert!(bad_rate.is_err());
+
+    let negative_rate: Result<MarkupRate, _> = conn.query_row("SELECT -1", [], |r| r.get(0));
+    assert!(negative_rate.is_err());
+
+    assert!(sale_status_from_sql("completed", None).is_err());
+    assert!(load_status_from_sql("pending", None, Some("REF".into())).is_err());
+    assert!(load_kind_from_sql(None, PriceCents::ZERO).is_err());
+    assert!(load_kind_from_sql(Some(PromoId(42)), PriceCents::ZERO).is_err());
+}
+
+#[test]
+fn goods_checks() {
+    let conn = open_in_memory().unwrap();
+
+    // Negative price
+    assert!(
+        conn.execute(
+            "INSERT INTO product (name, category, cost_cents, price_cents) VALUES ('Bad', 'misc', 0, -1)",
+            [],
+        )
+        .is_err()
+    );
+
+    // Negative acquisition cost
+    assert!(
+        conn.execute(
+            "INSERT INTO product (name, category, cost_cents, price_cents) VALUES ('Bad', 'misc', -1, 100)",
+            [],
+        )
+        .is_err()
+    );
+
+    // Selling below cost (clearance/discount) is allowed
+    assert!(
+        conn.execute(
+            "INSERT INTO product (name, category, cost_cents, price_cents) VALUES ('Clearance', 'misc', 500, 300)",
+            [],
+        )
+        .is_ok()
+    );
+
+    let pid = insert_product(&conn, "Biogesic", CategoryKind::Medicine, 350, 500);
+
+    // qty_on_hand > qty_received
+    assert!(
+        conn.execute(
+            "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
+             VALUES (?1, 10, 11, 350, '2027-01-01', ?2)",
+            params![pid, Utc::now()],
+        )
+        .is_err()
+    );
+
+    // Negative batch unit cost
+    assert!(
+        conn.execute(
+            "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
+             VALUES (?1, 10, 10, -1, '2027-01-01', ?2)",
+            params![pid, Utc::now()],
+        )
+        .is_err()
+    );
+
+    // Bad expiry date
+    assert!(
+        conn.execute(
+            "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
+             VALUES (?1, 10, 10, 350, '2027-02-30', ?2)",
+            params![pid, Utc::now()],
+        )
+        .is_err()
+    );
+
+    // Negative goods_line unit cost
+    let sale_id = insert_sale(&conn, "ongoing", None);
+    assert!(
+        conn.execute(
+            "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+             VALUES (?1, ?2, 1, -1, 500)",
+            params![sale_id, pid],
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn eload_checks() {
+    let conn = open_in_memory().unwrap();
+    let sale_id = insert_sale(&conn, "ongoing", None);
+
+    // Bad recipient
+    assert!(
+        conn.execute(
+            "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents)
+             VALUES (?1, 'globe', '12345', 5000, 5200)",
+            params![sale_id],
+        )
+        .is_err()
+    );
+
+    // Price below load amount
+    assert!(
+        conn.execute(
+            "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents)
+             VALUES (?1, 'globe', '09171234567', 5000, 4900)",
+            params![sale_id],
+        )
+        .is_err()
+    );
+
+    // Sent with no resolved_at
+    assert!(
+        conn.execute(
+            "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents, status)
+             VALUES (?1, 'globe', '09171234567', 5000, 5200, 'sent')",
+            params![sale_id],
+        )
+        .is_err()
+    );
+
+    // Reference on a pending line
+    assert!(
+        conn.execute(
+            "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents, status, reference)
+             VALUES (?1, 'globe', '09171234567', 5000, 5200, 'pending', 'REF1')",
+            params![sale_id],
+        )
+        .is_err()
+    );
+
+    // rate_bp > 10000
+    assert!(
+        conn.execute(
+            "UPDATE eload_markup SET rate_bp = 10001 WHERE network = 'globe'",
+            [],
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn triggers() {
+    let conn = open_in_memory().unwrap();
+    let now = Utc::now();
+
+    // Medicine row on a food product -> rejected
+    let food_id = insert_product(&conn, "SkyFlakes", CategoryKind::Food, 700, 1000);
+    assert!(
+        conn.execute(
+            "INSERT INTO medicine (product_id, generic_name) VALUES (?1, 'Paracetamol')",
+            params![food_id],
+        )
+        .is_err()
+    );
+
+    // Globe promo on a Smart line -> rejected
+    conn.execute(
+        "INSERT INTO eload_promo (brand, code, load_amount_cents, price_cents)
+         VALUES ('globe', 'GOSURF50', 5000, 5200)",
+        [],
+    )
+    .unwrap();
+    let promo_id = conn.last_insert_rowid();
+
+    let sale_id = insert_sale(&conn, "ongoing", None);
+    assert!(
+        conn.execute(
+            "INSERT INTO eload_line (sale_id, brand, promo_id, recipient, load_amount_cents, price_cents)
+             VALUES (?1, 'smart', ?2, '09171234567', 5000, 5200)",
+            params![sale_id, promo_id],
+        )
+        .is_err()
+    );
+
+    // Add a pending load -> completing fails
+    conn.execute(
+        "INSERT INTO eload_line (sale_id, brand, promo_id, recipient, load_amount_cents, price_cents)
+         VALUES (?1, 'globe', ?2, '09171234567', 5000, 5200)",
+        params![sale_id, promo_id],
+    )
+    .unwrap();
+    let load_id = conn.last_insert_rowid();
+
+    assert!(
+        conn.execute(
+            "UPDATE sale SET status = 'completed', closed_at = ?1 WHERE id = ?2",
+            params![now, sale_id],
+        )
+        .is_err()
+    );
+
+    // Mark load sent -> completing succeeds
+    conn.execute(
+        "UPDATE eload_line SET status = 'sent', resolved_at = ?1, reference = 'OK1' WHERE id = ?2",
+        params![now, load_id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sale SET status = 'completed', closed_at = ?1 WHERE id = ?2",
+        params![now, sale_id],
+    )
+    .unwrap();
+
+    // Reopening a completed sale -> rejected
+    assert!(
+        conn.execute(
+            "UPDATE sale SET status = 'ongoing', closed_at = NULL WHERE id = ?1",
+            params![sale_id],
+        )
+        .is_err()
+    );
+
+    // Adding a line to a closed sale -> rejected
+    assert!(
+        conn.execute(
+            "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+             VALUES (?1, ?2, 1, 700, 1000)",
+            params![sale_id, food_id],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents)
+             VALUES (?1, 'globe', '09171234567', 5000, 5200)",
+            params![sale_id],
+        )
+        .is_err()
+    );
+
+    // Deleting a completed sale -> rejected
+    assert!(
+        conn.execute("DELETE FROM sale WHERE id = ?1", params![sale_id])
+            .is_err()
+    );
+
+    // Deleting a new sale removes its lines
+    let draft_id = insert_sale(&conn, "new", None);
+    conn.execute(
+        "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+         VALUES (?1, ?2, 2, 700, 1000)",
+        params![draft_id, food_id],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM sale WHERE id = ?1", params![draft_id])
+        .unwrap();
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM goods_line WHERE sale_id = ?1",
+            params![draft_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[test]
+fn views() {
+    let conn = open_in_memory().unwrap();
+    let now = Utc::now();
+
+    // product_stock view: sold-out earlier batch + two batches with stock (5 + 3)
+    let pid = insert_product(&conn, "Biogesic", CategoryKind::Medicine, 350, 500);
+    conn.execute(
+        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
+         VALUES (?1, 10, 0, 320, '2026-12-01', ?2)",
+        params![pid, now],
+    )
+    .unwrap();
+
+    conn.execute(
+        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
+         VALUES (?1, 5, 5, 350, '2027-06-01', ?2)",
+        params![pid, now],
+    )
+    .unwrap();
+
+    conn.execute(
+        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
+         VALUES (?1, 3, 3, 340, '2027-03-01', ?2)",
+        params![pid, now],
+    )
+    .unwrap();
+
+    let (on_hand, next_expiry): (i64, Option<NaiveDate>) = conn
+        .query_row(
+            "SELECT on_hand, next_expiry FROM product_stock WHERE product_id = ?1",
+            params![pid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(on_hand, 8);
+    assert_eq!(next_expiry, NaiveDate::from_ymd_opt(2027, 3, 1));
+
+    // sale_total view matches logic::sale::compute_total
+    let sale_id = insert_sale(&conn, "ongoing", None);
+    conn.execute(
+        "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+         VALUES (?1, ?2, 3, 350, 500)",
+        params![sale_id, pid],
+    )
+    .unwrap();
+
+    conn.execute(
+        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents, status, resolved_at, reference)
+         VALUES (?1, 'smart', '09191234567', 5000, 5100, 'sent', ?2, 'R1')",
+        params![sale_id, now],
+    )
+    .unwrap();
+
+    conn.execute(
+        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents, status, resolved_at)
+         VALUES (?1, 'globe', '09171234567', 10000, 10200, 'failed', ?2)",
+        params![sale_id, now],
+    )
+    .unwrap();
+
+    let view_total: PriceCents = conn
+        .query_row(
+            "SELECT total_cents FROM sale_total WHERE sale_id = ?1",
+            params![sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    let sale = Sale {
+        id: SaleId(sale_id),
+        created_at: now,
+        status: SaleStatus::OnGoing,
+        goods: vec![GoodsLine {
+            product_id: ProductId(pid),
+            qty: 3,
+            unit_price: PriceCents::from_cents(500),
+        }],
+        loads: vec![
+            ELoadLine {
+                id: ELoadLineId(1),
+                brand: LoadBrand::Smart,
+                kind: LoadKind::Regular {
+                    amount: PriceCents::from_cents(5000),
+                },
+                recipient: PhoneNumber::parse("09191234567").unwrap(),
+                price: PriceCents::from_cents(5100),
+                status: LoadStatus::Sent {
+                    at: now,
+                    reference: Some("R1".into()),
+                },
+            },
+            ELoadLine {
+                id: ELoadLineId(2),
+                brand: LoadBrand::Globe,
+                kind: LoadKind::Regular {
+                    amount: PriceCents::from_cents(10000),
+                },
+                recipient: PhoneNumber::parse("09171234567").unwrap(),
+                price: PriceCents::from_cents(10200),
+                status: LoadStatus::Failed { at: now },
+            },
+        ],
+    };
+
+    assert_eq!(view_total, logic::sale::compute_total(&sale));
+    assert_eq!(view_total, PriceCents::try_from("66.00").unwrap());
+}

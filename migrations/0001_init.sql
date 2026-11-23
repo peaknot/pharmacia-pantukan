@@ -1,0 +1,147 @@
+------------------------------------------------------------ goods
+CREATE TABLE product (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT    NOT NULL CHECK (length(trim(name)) > 0),
+    category    TEXT    NOT NULL
+                CHECK (category IN ('medicine','cosmetics','food','beverage','misc')),
+    size        TEXT,
+    cost_cents  INTEGER NOT NULL CHECK (cost_cents >= 0),
+    price_cents INTEGER NOT NULL CHECK (price_cents >= 0),
+    status      TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive'))
+) STRICT;
+
+CREATE TABLE medicine (
+    product_id   INTEGER PRIMARY KEY REFERENCES product(id) ON DELETE CASCADE,
+    generic_name TEXT NOT NULL CHECK (length(trim(generic_name)) > 0),
+    brand_name   TEXT,
+    strength     TEXT
+) STRICT;
+CREATE INDEX medicine_generic_name ON medicine(generic_name);
+
+CREATE TRIGGER medicine_needs_medicine_product
+BEFORE INSERT ON medicine
+WHEN (SELECT category FROM product WHERE id = NEW.product_id) IS NOT 'medicine'
+BEGIN SELECT RAISE(ABORT, 'medicine row needs a product with category medicine'); END;
+
+CREATE TABLE stock_batch (
+    id              INTEGER PRIMARY KEY,
+    product_id      INTEGER NOT NULL REFERENCES product(id),
+    qty_received    INTEGER NOT NULL CHECK (qty_received > 0),
+    qty_on_hand     INTEGER NOT NULL CHECK (qty_on_hand BETWEEN 0 AND qty_received),
+    unit_cost_cents INTEGER NOT NULL CHECK (unit_cost_cents >= 0),
+    expiry_date     TEXT    CHECK (expiry_date IS NULL OR date(expiry_date) = expiry_date),
+    received_at     TEXT    NOT NULL
+) STRICT;
+CREATE INDEX stock_batch_product_expiry ON stock_batch(product_id, expiry_date);
+
+------------------------------------------------------------ e-load catalog
+CREATE TABLE eload_promo (
+    id                INTEGER PRIMARY KEY,
+    brand             TEXT    NOT NULL CHECK (brand IN ('smart','tnt','globe','tm')),
+    code              TEXT    NOT NULL CHECK (length(trim(code)) > 0),
+    description       TEXT,
+    load_amount_cents INTEGER NOT NULL CHECK (load_amount_cents > 0),
+    price_cents       INTEGER NOT NULL CHECK (price_cents >= load_amount_cents),
+    status            TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive')),
+    UNIQUE (brand, code)
+) STRICT;
+
+-- markup on regular load per network, in basis points: 200 = 2.00%
+-- TNT loads use the 'smart' rate, TM loads use the 'globe' rate
+CREATE TABLE eload_markup (
+    network TEXT    PRIMARY KEY CHECK (network IN ('smart','globe')),
+    rate_bp INTEGER NOT NULL CHECK (rate_bp BETWEEN 0 AND 10000)
+) STRICT;
+INSERT INTO eload_markup (network, rate_bp) VALUES ('smart', 0), ('globe', 0);
+
+------------------------------------------------------------ sales
+CREATE TABLE sale (
+    id         INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'new'
+               CHECK (status IN ('new','ongoing','paused','completed','cancelled')),
+    closed_at  TEXT,
+    CHECK ((status IN ('completed','cancelled')) = (closed_at IS NOT NULL))
+) STRICT;
+CREATE INDEX sale_status     ON sale(status);
+CREATE INDEX sale_created_at ON sale(created_at);
+
+CREATE TABLE goods_line (
+    id               INTEGER PRIMARY KEY,
+    sale_id          INTEGER NOT NULL REFERENCES sale(id) ON DELETE CASCADE,
+    product_id       INTEGER NOT NULL REFERENCES product(id),
+    qty              INTEGER NOT NULL CHECK (qty > 0),
+    unit_cost_cents  INTEGER NOT NULL CHECK (unit_cost_cents >= 0), -- snapshotted at sale time for profit reports
+    unit_price_cents INTEGER NOT NULL CHECK (unit_price_cents >= 0)
+) STRICT;
+CREATE INDEX goods_line_sale    ON goods_line(sale_id);
+CREATE INDEX goods_line_product ON goods_line(product_id);
+
+CREATE TABLE eload_line (
+    id                INTEGER PRIMARY KEY,
+    sale_id           INTEGER NOT NULL REFERENCES sale(id) ON DELETE CASCADE,
+    brand             TEXT    NOT NULL CHECK (brand IN ('smart','tnt','globe','tm')),
+    promo_id          INTEGER REFERENCES eload_promo(id),          -- NULL = regular load
+    recipient         TEXT    NOT NULL
+                      CHECK (recipient GLOB '09[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'),
+    load_amount_cents INTEGER NOT NULL CHECK (load_amount_cents > 0), -- send amount (regular) or promo cost snapshot
+    price_cents       INTEGER NOT NULL CHECK (price_cents >= load_amount_cents),
+    status            TEXT    NOT NULL DEFAULT 'pending'
+                      CHECK (status IN ('pending','sent','failed')),
+    reference         TEXT,
+    resolved_at       TEXT,
+    CHECK ((status IN ('sent','failed')) = (resolved_at IS NOT NULL)),
+    CHECK (reference IS NULL OR status = 'sent')
+) STRICT;
+CREATE INDEX eload_line_sale      ON eload_line(sale_id);
+CREATE INDEX eload_line_pending   ON eload_line(status) WHERE status = 'pending';
+CREATE INDEX eload_line_recipient ON eload_line(recipient);
+
+------------------------------------------------------------ sale rules
+CREATE TRIGGER sale_closed_is_final
+BEFORE UPDATE OF status, closed_at ON sale
+WHEN OLD.status IN ('completed','cancelled')
+BEGIN SELECT RAISE(ABORT, 'completed or cancelled sales are final'); END;
+
+CREATE TRIGGER sale_no_pending_loads
+BEFORE UPDATE OF status ON sale
+WHEN NEW.status = 'completed'
+ AND EXISTS (SELECT 1 FROM eload_line WHERE sale_id = NEW.id AND status = 'pending')
+BEGIN SELECT RAISE(ABORT, 'mark every load sent or failed before completing'); END;
+
+CREATE TRIGGER sale_keep_completed
+BEFORE DELETE ON sale WHEN OLD.status = 'completed'
+BEGIN SELECT RAISE(ABORT, 'completed sales cannot be deleted'); END;
+
+CREATE TRIGGER goods_line_open_sale
+BEFORE INSERT ON goods_line
+WHEN (SELECT status FROM sale WHERE id = NEW.sale_id) IN ('completed','cancelled')
+BEGIN SELECT RAISE(ABORT, 'sale is closed; start a new sale'); END;
+
+CREATE TRIGGER eload_line_open_sale
+BEFORE INSERT ON eload_line
+WHEN (SELECT status FROM sale WHERE id = NEW.sale_id) IN ('completed','cancelled')
+BEGIN SELECT RAISE(ABORT, 'sale is closed; start a new sale'); END;
+
+CREATE TRIGGER eload_line_promo_brand_matches
+BEFORE INSERT ON eload_line
+WHEN NEW.promo_id IS NOT NULL
+ AND (SELECT brand FROM eload_promo WHERE id = NEW.promo_id) IS NOT NEW.brand
+BEGIN SELECT RAISE(ABORT, 'promo brand does not match line brand'); END;
+
+------------------------------------------------------------ views
+CREATE VIEW product_stock AS
+SELECT p.id                                                AS product_id,
+       COALESCE(SUM(b.qty_on_hand), 0)                     AS on_hand,
+       MIN(b.expiry_date) FILTER (WHERE b.qty_on_hand > 0) AS next_expiry
+FROM product p
+LEFT JOIN stock_batch b ON b.product_id = p.id
+GROUP BY p.id;
+
+-- failed loads are not charged
+CREATE VIEW sale_total AS
+SELECT s.id AS sale_id,
+       COALESCE((SELECT SUM(qty * unit_price_cents) FROM goods_line WHERE sale_id = s.id), 0)
+     + COALESCE((SELECT SUM(price_cents) FROM eload_line
+                 WHERE sale_id = s.id AND status <> 'failed'), 0) AS total_cents
+FROM sale s;

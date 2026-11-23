@@ -1,0 +1,251 @@
+use chrono::{DateTime, Utc};
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
+
+use crate::model::{
+    BatchId, CategoryKind, ELoadLineId, LoadBrand, LoadKind, LoadStatus, MarkupRate, Network,
+    PhoneNumber, PhoneParseError, PriceCents, ProductId, ProductStatus, PromoId, SaleId,
+    SaleStatus,
+};
+
+macro_rules! impl_id_to_sql {
+    ($ty:ty) => {
+        impl ToSql for $ty {
+            fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+                Ok(ToSqlOutput::from(self.0))
+            }
+        }
+
+        impl FromSql for $ty {
+            fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+                i64::column_result(value).map(Self)
+            }
+        }
+    };
+}
+
+impl_id_to_sql!(ProductId);
+impl_id_to_sql!(BatchId);
+impl_id_to_sql!(SaleId);
+impl_id_to_sql!(PromoId);
+impl_id_to_sql!(ELoadLineId);
+
+impl ToSql for PriceCents {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(self.cents()))
+    }
+}
+
+impl FromSql for PriceCents {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        u32::column_result(value).map(Self::from_cents)
+    }
+}
+
+impl ToSql for MarkupRate {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(self.basis_point()))
+    }
+}
+
+impl FromSql for MarkupRate {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let basis_points = u32::column_result(value)?;
+
+        Self::from_basis_point(basis_points)
+            .ok_or(FromSqlError::OutOfRange(i64::from(basis_points)))
+    }
+}
+
+impl From<PhoneParseError> for FromSqlError {
+    fn from(err: PhoneParseError) -> Self {
+        Self::other(err)
+    }
+}
+
+impl ToSql for PhoneNumber {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(self.as_str()))
+    }
+}
+
+impl FromSql for PhoneNumber {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        Ok(Self::parse(value.as_str()?)?)
+    }
+}
+
+impl ToSql for ProductStatus {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        let s = match self {
+            Self::Active => "active",
+            Self::Inactive => "inactive",
+        };
+        Ok(ToSqlOutput::from(s))
+    }
+}
+
+impl FromSql for ProductStatus {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "active" => Ok(Self::Active),
+            "inactive" => Ok(Self::Inactive),
+            other => Err(FromSqlError::Other(
+                format!("unknown product status: {other}").into(),
+            )),
+        }
+    }
+}
+
+impl ToSql for CategoryKind {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        let s = match self {
+            Self::Medicine => "medicine",
+            Self::Cosmetics => "cosmetics",
+            Self::Food => "food",
+            Self::Beverage => "beverage",
+            Self::Misc => "misc",
+        };
+        Ok(ToSqlOutput::from(s))
+    }
+}
+
+impl FromSql for CategoryKind {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "medicine" => Ok(Self::Medicine),
+            "cosmetics" => Ok(Self::Cosmetics),
+            "food" => Ok(Self::Food),
+            "beverage" => Ok(Self::Beverage),
+            "misc" => Ok(Self::Misc),
+            other => Err(FromSqlError::Other(
+                format!("unknown category: {other}").into(),
+            )),
+        }
+    }
+}
+
+impl ToSql for LoadBrand {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        let s = match self {
+            Self::Smart => "smart",
+            Self::Tnt => "tnt",
+            Self::Globe => "globe",
+            Self::Tm => "tm",
+        };
+
+        Ok(ToSqlOutput::from(s))
+    }
+}
+
+impl FromSql for LoadBrand {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "smart" => Ok(Self::Smart),
+            "tnt" => Ok(Self::Tnt),
+            "globe" => Ok(Self::Globe),
+            "tm" => Ok(Self::Tm),
+            other => Err(FromSqlError::Other(
+                format!("unknown load brand: {other}").into(),
+            )),
+        }
+    }
+}
+
+impl ToSql for Network {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        let s = match self {
+            Self::Smart => "smart",
+            Self::Globe => "globe",
+        };
+
+        Ok(ToSqlOutput::from(s))
+    }
+}
+
+impl FromSql for Network {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "smart" => Ok(Self::Smart),
+            "globe" => Ok(Self::Globe),
+            other => Err(FromSqlError::Other(
+                format!("unknown network: {other}").into(),
+            )),
+        }
+    }
+}
+
+pub fn sale_status_to_sql(status: &SaleStatus) -> (&'static str, Option<DateTime<Utc>>) {
+    match *status {
+        SaleStatus::New => ("new", None),
+        SaleStatus::OnGoing => ("ongoing", None),
+        SaleStatus::Paused => ("paused", None),
+        SaleStatus::Completed { completed_at } => ("completed", Some(completed_at)),
+        SaleStatus::Cancelled { cancelled_at } => ("cancelled", Some(cancelled_at)),
+    }
+}
+
+pub fn sale_status_from_sql(
+    status: &str,
+    closed_at: Option<DateTime<Utc>>,
+) -> Result<SaleStatus, FromSqlError> {
+    match (status, closed_at) {
+        ("new", None) => Ok(SaleStatus::New),
+        ("ongoing", None) => Ok(SaleStatus::OnGoing),
+        ("paused", None) => Ok(SaleStatus::Paused),
+        ("completed", Some(completed_at)) => Ok(SaleStatus::Completed { completed_at }),
+        ("cancelled", Some(cancelled_at)) => Ok(SaleStatus::Cancelled { cancelled_at }),
+        _ => Err(FromSqlError::Other(
+            format!("invalid sale status ({status}, closed_at={closed_at:?})").into(),
+        )),
+    }
+}
+
+pub fn load_kind_to_sql(kind: LoadKind) -> (Option<PromoId>, Option<PriceCents>) {
+    match kind {
+        LoadKind::Regular { amount } => (None, Some(amount)),
+        LoadKind::Promo(id) => (Some(id), None),
+    }
+}
+
+pub fn load_kind_from_sql(
+    promo_id: Option<PromoId>,
+    load_amount: PriceCents,
+) -> Result<LoadKind, FromSqlError> {
+    if load_amount == PriceCents::ZERO {
+        return Err(FromSqlError::Other(
+            "eload line load_amount_cents must be positive".into(),
+        ));
+    }
+
+    match promo_id {
+        None => Ok(LoadKind::Regular {
+            amount: load_amount,
+        }),
+        Some(id) => Ok(LoadKind::Promo(id)),
+    }
+}
+
+pub fn load_status_to_sql(
+    status: &LoadStatus,
+) -> (&'static str, Option<DateTime<Utc>>, Option<&str>) {
+    match status {
+        LoadStatus::Pending => ("pending", None, None),
+        LoadStatus::Sent { at, reference } => ("sent", Some(*at), reference.as_deref()),
+        LoadStatus::Failed { at } => ("failed", Some(*at), None),
+    }
+}
+
+pub fn load_status_from_sql(
+    status: &str,
+    resolved_at: Option<DateTime<Utc>>,
+    reference: Option<String>,
+) -> Result<LoadStatus, FromSqlError> {
+    match (status, resolved_at, reference) {
+        ("pending", None, None) => Ok(LoadStatus::Pending),
+        ("sent", Some(at), reference) => Ok(LoadStatus::Sent { at, reference }),
+        ("failed", Some(at), None) => Ok(LoadStatus::Failed { at }),
+        (s, r, rf) => Err(FromSqlError::Other(
+            format!("invalid load status ({s}, resolved_at={r:?}, reference={rf:?})").into(),
+        )),
+    }
+}
