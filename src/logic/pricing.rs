@@ -7,21 +7,21 @@ pub fn apply_markup(base: PriceCents, rate: MarkupRate) -> PriceCents {
         return base;
     }
 
-    let base_cents = u128::from(base.cents());
-    let bp = u128::from(rate.basis_point());
+    let base_cents = u64::from(base.cents());
+    let bp = u64::from(rate.basis_point());
 
     let markup = (base_cents * bp).div_ceil(10_000);
-    let price = u64::try_from(base_cents + markup).expect("price overflow");
+    let price = u32::try_from(base_cents + markup).expect("price overflow");
 
     PriceCents::from_cents(price)
 }
 
 // Round a price up to the next whole peso. ₱76.50 -> ₱77.00, ₱51.00 -> ₱51.00.
 pub fn round_up_to_peso(price: PriceCents) -> PriceCents {
-    let cents = u128::from(price.cents());
+    let cents = u64::from(price.cents());
 
     let rounded = cents.div_ceil(100) * 100;
-    let rounded = u64::try_from(rounded).expect("price overflow");
+    let rounded = u32::try_from(rounded).expect("price overflow");
 
     PriceCents::from_cents(rounded)
 }

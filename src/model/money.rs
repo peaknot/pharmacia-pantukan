@@ -6,16 +6,16 @@ use crate::decimal::{self, DecimalParseErr};
 
 // Non-negative amount in centavos. Built only by try_from or from_cents.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PriceCents(u64);
+pub struct PriceCents(u32);
 
 impl PriceCents {
     pub const ZERO: Self = Self(0);
 
-    pub const fn from_cents(cents: u64) -> Self {
+    pub const fn from_cents(cents: u32) -> Self {
         Self(cents)
     }
 
-    pub const fn cents(self) -> u64 {
+    pub const fn cents(self) -> u32 {
         self.0
     }
 }
@@ -55,10 +55,10 @@ impl Add for PriceCents {
     }
 }
 
-impl Mul<u64> for PriceCents {
+impl Mul<u32> for PriceCents {
     type Output = Self;
 
-    fn mul(self, rhs: u64) -> Self::Output {
+    fn mul(self, rhs: u32) -> Self::Output {
         Self(self.0 * rhs)
     }
 }
@@ -109,8 +109,6 @@ impl TryFrom<&str> for MarkupRate {
             .and_then(|v| v.checked_add(frac))
             .ok_or(DecimalParseErr::OutOfRange)?;
 
-        let bp = u32::try_from(bp).map_err(|_| DecimalParseErr::OutOfRange)?;
-
         Self::from_basis_point(bp).ok_or(DecimalParseErr::OutOfRange)
     }
 }
@@ -131,6 +129,10 @@ mod tests {
         assert_eq!(PriceCents::try_from("12.5").unwrap().cents(), 1250);
         assert_eq!(PriceCents::try_from(" 0.05 ").unwrap().cents(), 5);
         assert_eq!(PriceCents::try_from("12.50").unwrap().to_string(), "₱12.50");
+        assert_eq!(
+            PriceCents::try_from("42949672.95").unwrap(),
+            PriceCents::from_cents(u32::MAX)
+        );
 
         assert_eq!(PriceCents::try_from(""), Err(DecimalParseErr::Empty));
         assert_eq!(
@@ -142,6 +144,10 @@ mod tests {
             Err(DecimalParseErr::TooManyDecimals)
         );
         assert_eq!(PriceCents::try_from("-5"), Err(DecimalParseErr::Negative));
+        assert_eq!(
+            PriceCents::try_from("42949672.96"),
+            Err(DecimalParseErr::OutOfRange)
+        );
         assert_eq!(PriceCents::from_cents(1250).cents(), 1250);
     }
 

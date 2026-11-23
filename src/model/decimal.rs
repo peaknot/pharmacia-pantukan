@@ -43,7 +43,7 @@ pub(super) fn parse_decimal_input(input: &str) -> Result<(&str, Option<&str>), D
     Ok((whole_str, maybe_frac_str))
 }
 
-pub(super) fn validate_whole_part_str(whole_str: &str) -> Result<u64, DecimalParseErr> {
+pub(super) fn validate_whole_part_str(whole_str: &str) -> Result<u32, DecimalParseErr> {
     if !whole_str.bytes().all(|b| b.is_ascii_digit()) {
         return Err(DecimalParseErr::NotANumber);
     }
@@ -56,13 +56,13 @@ pub(super) fn validate_whole_part_str(whole_str: &str) -> Result<u64, DecimalPar
     }
 }
 
-pub(super) fn validate_fract_part_str(fract_str: Option<&str>) -> Result<u64, DecimalParseErr> {
+pub(super) fn validate_fract_part_str(fract_str: Option<&str>) -> Result<u32, DecimalParseErr> {
     match fract_str {
         None | Some("") => Ok(0),
         Some(f) if f.len() > 2 => Err(DecimalParseErr::TooManyDecimals),
         Some(f) if !f.bytes().all(|b| b.is_ascii_digit()) => Err(DecimalParseErr::NotANumber),
         Some(f) => {
-            let n: u64 = f.parse().map_err(|_| DecimalParseErr::NotANumber)?;
+            let n: u32 = f.parse().map_err(|_| DecimalParseErr::NotANumber)?;
             if f.len() == 1 { Ok(n * 10) } else { Ok(n) }
         }
     }
