@@ -27,10 +27,10 @@ impl TryFrom<&str> for PriceCents {
         let s = input.trim();
         decimal::validate_price_input(s)?;
 
-        let (whole_str, maybe_frac_str) = decimal::parse_price_input(s)?;
+        let (whole_str, maybe_frac_str) = decimal::parse_decimal_input(s)?;
 
-        let whole_price = decimal::validate_whole_price_str(whole_str)?;
-        let frac = decimal::validate_fraction_str(maybe_frac_str)?;
+        let whole_price = decimal::validate_whole_part_str(whole_str)?;
+        let frac = decimal::validate_fract_part_str(maybe_frac_str)?;
 
         let cents = whole_price
             .checked_mul(100)
@@ -105,10 +105,10 @@ impl TryFrom<&str> for MarkupRate {
         let s = input.trim();
         decimal::validate_price_input(s)?;
 
-        let (whole_str, maybe_frac_str) = decimal::parse_price_input(s)?;
+        let (whole_str, maybe_frac_str) = decimal::parse_decimal_input(s)?;
 
-        let whole_price = decimal::validate_whole_price_str(whole_str)?;
-        let frac = decimal::validate_fraction_str(maybe_frac_str)?;
+        let whole_price = decimal::validate_whole_part_str(whole_str)?;
+        let frac = decimal::validate_fract_part_str(maybe_frac_str)?;
 
         let bp = whole_price
             .checked_mul(100)

@@ -25,7 +25,7 @@ pub(super) fn validate_price_input(input: &str) -> Result<(), DecimalParseErr> {
     Ok(())
 }
 
-pub(super) fn parse_price_input(input: &str) -> Result<(&str, Option<&str>), DecimalParseErr> {
+pub(super) fn parse_decimal_input(input: &str) -> Result<(&str, Option<&str>), DecimalParseErr> {
     let (whole_str, maybe_frac_str) = match input.split_once('.') {
         Some((whole_str, fraction_str)) => {
             if fraction_str.contains('.') {
@@ -43,7 +43,7 @@ pub(super) fn parse_price_input(input: &str) -> Result<(&str, Option<&str>), Dec
     Ok((whole_str, maybe_frac_str))
 }
 
-pub(super) fn validate_whole_price_str(whole_str: &str) -> Result<i64, DecimalParseErr> {
+pub(super) fn validate_whole_part_str(whole_str: &str) -> Result<i64, DecimalParseErr> {
     if !whole_str.bytes().all(|b| b.is_ascii_digit()) {
         return Err(DecimalParseErr::NotANumber);
     }
@@ -56,8 +56,8 @@ pub(super) fn validate_whole_price_str(whole_str: &str) -> Result<i64, DecimalPa
     }
 }
 
-pub(super) fn validate_fraction_str(frac_str: Option<&str>) -> Result<i64, DecimalParseErr> {
-    match frac_str {
+pub(super) fn validate_fract_part_str(fract_str: Option<&str>) -> Result<i64, DecimalParseErr> {
+    match fract_str {
         None | Some("") => Ok(0),
         Some(f) if f.len() > 2 => Err(DecimalParseErr::TooManyDecimals),
         Some(f) if !f.bytes().all(|b| b.is_ascii_digit()) => Err(DecimalParseErr::NotANumber),
