@@ -4,24 +4,15 @@ CREATE TABLE product (
     name        TEXT    NOT NULL CHECK (length(trim(name)) > 0),
     category    TEXT    NOT NULL
                 CHECK (category IN ('medicine','cosmetics','food','beverage','misc')),
+    brand_name  TEXT    CHECK (brand_name IS NULL OR length(trim(brand_name)) > 0),
+    strength    TEXT    CHECK (strength IS NULL OR length(trim(strength)) > 0),
     size        TEXT,
     cost_cents  INTEGER NOT NULL CHECK (cost_cents >= 0),
     price_cents INTEGER NOT NULL CHECK (price_cents >= 0),
-    status      TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive'))
+    status      TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive')),
+    CHECK (category = 'medicine' OR (brand_name IS NULL AND strength IS NULL))
 ) STRICT;
-
-CREATE TABLE medicine (
-    product_id   INTEGER PRIMARY KEY REFERENCES product(id) ON DELETE CASCADE,
-    generic_name TEXT NOT NULL CHECK (length(trim(generic_name)) > 0),
-    brand_name   TEXT,
-    strength     TEXT
-) STRICT;
-CREATE INDEX medicine_generic_name ON medicine(generic_name);
-
-CREATE TRIGGER medicine_needs_medicine_product
-BEFORE INSERT ON medicine
-WHEN (SELECT category FROM product WHERE id = NEW.product_id) IS NOT 'medicine'
-BEGIN SELECT RAISE(ABORT, 'medicine row needs a product with category medicine'); END;
+CREATE INDEX product_name ON product(name);
 
 CREATE TABLE stock_batch (
     id              INTEGER PRIMARY KEY,
