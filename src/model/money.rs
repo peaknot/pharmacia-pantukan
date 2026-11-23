@@ -6,16 +6,16 @@ use crate::decimal::{self, DecimalParseErr};
 
 // Non-negative amount in centavos. Built only by try_from or from_cents.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PriceCents(i64);
+pub struct PriceCents(u64);
 
 impl PriceCents {
     pub const ZERO: Self = Self(0);
 
-    pub fn from_cents(cents: i64) -> Option<Self> {
-        (cents >= 0).then_some(Self(cents))
+    pub const fn from_cents(cents: u64) -> Self {
+        Self(cents)
     }
 
-    pub fn cents(self) -> i64 {
+    pub const fn cents(self) -> u64 {
         self.0
     }
 }
@@ -54,18 +54,12 @@ impl Add for PriceCents {
         Self(self.0 + rhs.0)
     }
 }
-impl Add<i64> for PriceCents {
-    type Output = i64;
 
-    fn add(self, rhs: i64) -> Self::Output {
-        self.0 + rhs
-    }
-}
+impl Mul<u64> for PriceCents {
+    type Output = Self;
 
-impl Mul<i64> for PriceCents {
-    type Output = i64;
-    fn mul(self, rhs: i64) -> Self::Output {
-        self.0 * rhs
+    fn mul(self, rhs: u64) -> Self::Output {
+        Self(self.0 * rhs)
     }
 }
 
@@ -148,7 +142,7 @@ mod tests {
             Err(DecimalParseErr::TooManyDecimals)
         );
         assert_eq!(PriceCents::try_from("-5"), Err(DecimalParseErr::Negative));
-        assert_eq!(PriceCents::from_cents(-1), None);
+        assert_eq!(PriceCents::from_cents(1250).cents(), 1250);
     }
 
     #[test]
