@@ -1,2 +1,5 @@
-pub mod product;
-pub mod transaction;
+pub mod db;
+pub mod logic;
+pub mod model;
+
+pub use model::decimal;
