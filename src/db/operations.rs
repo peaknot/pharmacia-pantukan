@@ -1,0 +1,132 @@
+pub mod get;
+pub mod list;
+
+use chrono::NaiveDate;
+use rusqlite::types::Type;
+use rusqlite::{Row, ToSql};
+
+use super::sql_types;
+use crate::model::{CategoryKind, Product, ProductId, ProductSortBy, ProductWithStock, SortDir};
+
+pub const BASE_SELECT: &str = "\
+SELECT p.id,
+       p.name,
+       p.category,
+       p.brand_name,
+       p.strength,
+       p.size,
+       p.cost_cents,
+       p.price_cents,
+       p.status,
+       ps.on_hand,
+       ps.next_expiry
+FROM product p
+JOIN product_stock ps ON ps.product_id = p.id";
+
+// Helper functions
+
+pub(super) fn push_param(params: &mut Vec<Box<dyn ToSql>>, value: impl ToSql + 'static) -> usize {
+    params.push(Box::new(value));
+    params.len()
+}
+
+pub(super) fn like_contains_patterns(raw: &str) -> Vec<String> {
+    raw.split_whitespace()
+        .map(|token| {
+            let mut pattern = String::with_capacity(token.len() + 2);
+            pattern.push('%');
+            for ch in token.chars() {
+                if matches!(ch, '\\' | '%' | '_') {
+                    pattern.push('\\');
+                }
+                pattern.push(ch);
+            }
+            pattern.push('%');
+            pattern
+        })
+        .collect()
+}
+
+pub(super) fn order_by_clause(sort_by: ProductSortBy, sort_dir: SortDir) -> &'static str {
+    match (sort_by, sort_dir) {
+        (ProductSortBy::Name, SortDir::Asc) => {
+            "p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
+        }
+        (ProductSortBy::Name, SortDir::Desc) => {
+            "p.name COLLATE NOCASE DESC, p.brand_name COLLATE NOCASE DESC NULLS LAST, p.id ASC"
+        }
+        (ProductSortBy::Price, SortDir::Asc) => {
+            "p.price_cents ASC, p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
+        }
+        (ProductSortBy::Price, SortDir::Desc) => {
+            "p.price_cents DESC, p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
+        }
+        (ProductSortBy::Stock, SortDir::Asc) => {
+            "ps.on_hand ASC, p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
+        }
+        (ProductSortBy::Stock, SortDir::Desc) => {
+            "ps.on_hand DESC, p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
+        }
+        (ProductSortBy::NextExpiry, SortDir::Asc) => {
+            "ps.next_expiry ASC NULLS LAST, p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
+        }
+        (ProductSortBy::NextExpiry, SortDir::Desc) => {
+            "ps.next_expiry DESC NULLS LAST, p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
+        }
+    }
+}
+
+pub(super) fn map_product_row(row: &Row<'_>) -> rusqlite::Result<ProductWithStock> {
+    let id: ProductId = row.get(0)?;
+    let category_kind: CategoryKind = row.get(2)?;
+    let brand_name: Option<String> = row.get(3)?;
+    let strength: Option<String> = row.get(4)?;
+
+    let category =
+        sql_types::category_from_sql(category_kind, brand_name, strength).map_err(|err| {
+            let ty = row.get_ref(3).map_or(Type::Null, |v| v.data_type());
+            rusqlite::Error::FromSqlConversionFailure(
+                3,
+                ty,
+                format!("product {}: {err}", id.0).into(),
+            )
+        })?;
+
+    let product = Product {
+        id,
+        name: row.get(1)?,
+        size: row.get(5)?,
+        cost: row.get(6)?,
+        price: row.get(7)?,
+        category,
+        status: row.get(8)?,
+    };
+
+    let on_hand: u32 = row.get(9)?;
+    let next_expiry: Option<NaiveDate> = row.get(10)?;
+
+    Ok(ProductWithStock {
+        product,
+        on_hand,
+        next_expiry,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn like_patterns_split_escape_and_trim() {
+        assert_eq!(like_contains_patterns(""), Vec::<String>::new());
+        assert_eq!(like_contains_patterns("   \t\n "), Vec::<String>::new());
+        assert_eq!(
+            like_contains_patterns("  Biogesic   500 "),
+            vec!["%Biogesic%".to_owned(), "%500%".to_owned()]
+        );
+        assert_eq!(
+            like_contains_patterns(r"50% off_item\test"),
+            vec![r"%50\%%".to_owned(), r"%off\_item\\test%".to_owned()]
+        );
+    }
+}

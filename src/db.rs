@@ -1,4 +1,5 @@
 pub mod migrations;
+pub mod operations;
 pub mod sql_types;
 
 use rusqlite::Connection;
