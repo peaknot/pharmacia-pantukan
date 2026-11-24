@@ -1,29 +1,37 @@
 use crate::model::{MarkupRate, PriceCents};
 
-// Base + markup, rounded up to the centavo so fractional centavos never truncate.
-// Example: ₱10.00 at 25% -> ₱12.50; ₱10.05 at 2.5% -> ₱10.31; ₱1.00 at 150% -> ₱2.50.
-pub fn apply_markup(base: PriceCents, rate: MarkupRate) -> PriceCents {
+pub fn checked_apply_markup(base: PriceCents, rate: MarkupRate) -> Option<PriceCents> {
     if rate.is_zero() {
-        return base;
+        return Some(base);
     }
 
     let base_cents = u64::from(base.cents());
     let bp = u64::from(rate.basis_point());
 
     let markup = (base_cents * bp).div_ceil(10_000);
-    let price = u32::try_from(base_cents + markup).expect("price overflow");
+    let price = u32::try_from(base_cents + markup).ok()?;
 
-    PriceCents::from_cents(price)
+    Some(PriceCents::from_cents(price))
+}
+
+// Base + markup, rounded up to the centavo so fractional centavos never truncate.
+// Example: ₱10.00 at 25% -> ₱12.50; ₱10.05 at 2.5% -> ₱10.31; ₱1.00 at 150% -> ₱2.50.
+pub fn apply_markup(base: PriceCents, rate: MarkupRate) -> PriceCents {
+    checked_apply_markup(base, rate).expect("price overflow")
+}
+
+pub fn checked_round_up_to_peso(price: PriceCents) -> Option<PriceCents> {
+    let cents = u64::from(price.cents());
+
+    let rounded = cents.div_ceil(100) * 100;
+    let rounded = u32::try_from(rounded).ok()?;
+
+    Some(PriceCents::from_cents(rounded))
 }
 
 // Round a price up to the next whole peso. ₱76.50 -> ₱77.00, ₱51.00 -> ₱51.00.
 pub fn round_up_to_peso(price: PriceCents) -> PriceCents {
-    let cents = u64::from(price.cents());
-
-    let rounded = cents.div_ceil(100) * 100;
-    let rounded = u32::try_from(rounded).expect("price overflow");
-
-    PriceCents::from_cents(rounded)
+    checked_round_up_to_peso(price).expect("price overflow")
 }
 
 #[cfg(test)]
@@ -82,6 +90,19 @@ mod tests {
         assert_eq!(
             round_up_to_peso(PriceCents::try_from("10.01").unwrap()),
             PriceCents::try_from("11.00").unwrap()
+        );
+    }
+
+    #[test]
+    fn checked_pricing_returns_none_on_overflow() {
+        let max = PriceCents::from_cents(u32::MAX);
+        let two_pct = MarkupRate::try_from("2").unwrap();
+
+        assert_eq!(checked_apply_markup(max, two_pct), None);
+        assert_eq!(checked_round_up_to_peso(max), None);
+        assert_eq!(
+            checked_round_up_to_peso(PriceCents::from_cents(u32::MAX - 95)),
+            Some(PriceCents::from_cents(u32::MAX - 95))
         );
     }
 }
