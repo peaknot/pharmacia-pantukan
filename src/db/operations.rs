@@ -1,5 +1,6 @@
 pub mod get;
 pub mod list;
+pub mod sale;
 
 use chrono::NaiveDate;
 use rusqlite::types::Type;

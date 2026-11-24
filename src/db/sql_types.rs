@@ -4,7 +4,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use crate::model::{
     BatchId, Category, CategoryKind, Drug, ELoadLineId, LoadBrand, LoadKind, LoadStatus,
     MarkupRate, Network, PhoneNumber, PhoneParseError, PriceCents, ProductId, ProductStatus,
-    PromoId, SaleId, SaleStatus,
+    PromoId, SaleId, SaleStatus, SaleStatusKind,
 };
 
 macro_rules! impl_id_to_sql {
@@ -169,6 +169,34 @@ impl FromSql for Network {
             "globe" => Ok(Self::Globe),
             other => Err(FromSqlError::Other(
                 format!("unknown network: {other}").into(),
+            )),
+        }
+    }
+}
+
+impl ToSql for SaleStatusKind {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        let s = match self {
+            Self::New => "new",
+            Self::OnGoing => "ongoing",
+            Self::Paused => "paused",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+        };
+        Ok(ToSqlOutput::from(s))
+    }
+}
+
+impl FromSql for SaleStatusKind {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "new" => Ok(Self::New),
+            "ongoing" => Ok(Self::OnGoing),
+            "paused" => Ok(Self::Paused),
+            "completed" => Ok(Self::Completed),
+            "cancelled" => Ok(Self::Cancelled),
+            other => Err(FromSqlError::Other(
+                format!("unknown sale status: {other}").into(),
             )),
         }
     }
