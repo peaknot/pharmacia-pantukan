@@ -7,7 +7,10 @@ pub mod stock;
 
 pub use eload::{LoadBrand, Network, NewPromo, PhoneNumber, PhoneParseError, Promo, PromoId};
 pub use money::{MarkupRate, PriceCents};
-pub use product::{Category, CategoryKind, Drug, NewProduct, Product, ProductId, ProductStatus};
+pub use product::{
+    Category, CategoryKind, Drug, ExpiryFilter, NewProduct, Product, ProductFilter, ProductId,
+    ProductSortBy, ProductStatus, ProductWithStock, SortDir,
+};
 pub use sale::{
     ELoadLine, ELoadLineId, GoodsLine, LoadKind, LoadOutcome, LoadStatus, NewELoadLine, Sale,
     SaleId, SaleStatus,

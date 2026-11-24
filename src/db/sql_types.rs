@@ -2,9 +2,9 @@ use chrono::{DateTime, Utc};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 
 use crate::model::{
-    BatchId, CategoryKind, ELoadLineId, LoadBrand, LoadKind, LoadStatus, MarkupRate, Network,
-    PhoneNumber, PhoneParseError, PriceCents, ProductId, ProductStatus, PromoId, SaleId,
-    SaleStatus,
+    BatchId, Category, CategoryKind, Drug, ELoadLineId, LoadBrand, LoadKind, LoadStatus,
+    MarkupRate, Network, PhoneNumber, PhoneParseError, PriceCents, ProductId, ProductStatus,
+    PromoId, SaleId, SaleStatus,
 };
 
 macro_rules! impl_id_to_sql {
@@ -248,4 +248,60 @@ pub fn load_status_from_sql(
             format!("invalid load status ({s}, resolved_at={r:?}, reference={rf:?})").into(),
         )),
     }
+}
+
+pub fn category_to_sql(category: &Category) -> (CategoryKind, Option<&str>, Option<&str>) {
+    match category {
+        Category::Medicine(drug) => (
+            CategoryKind::Medicine,
+            drug.brand_name.as_deref(),
+            drug.strength.as_deref(),
+        ),
+        Category::Cosmetics => (CategoryKind::Cosmetics, None, None),
+        Category::Food => (CategoryKind::Food, None, None),
+        Category::Beverage => (CategoryKind::Beverage, None, None),
+        Category::Misc => (CategoryKind::Misc, None, None),
+    }
+}
+
+pub fn category_from_sql(
+    kind: CategoryKind,
+    brand_name: Option<String>,
+    strength: Option<String>,
+) -> Result<Category, FromSqlError> {
+    match (kind, brand_name, strength) {
+        (CategoryKind::Medicine, brand_name, strength) => {
+            validate_medicine(brand_name.as_deref(), strength.as_deref())?;
+
+            Ok(Category::Medicine(Drug {
+                brand_name,
+                strength,
+            }))
+        }
+
+        (CategoryKind::Cosmetics, None, None) => Ok(Category::Cosmetics),
+        (CategoryKind::Food, None, None) => Ok(Category::Food),
+        (CategoryKind::Beverage, None, None) => Ok(Category::Beverage),
+        (CategoryKind::Misc, None, None) => Ok(Category::Misc),
+        (kind, brand_name, strength) => Err(FromSqlError::Other(
+            format!(
+                "invalid category columns (kind={kind:?}, brand_name={brand_name:?}, strength={strength:?})"
+            )
+            .into(),
+        )),
+    }
+}
+fn validate_medicine(brand_name: Option<&str>, strength: Option<&str>) -> Result<(), FromSqlError> {
+    if brand_name.is_some_and(|s| s.trim().is_empty()) {
+        return Err(FromSqlError::Other(
+            "medicine brand_name cannot be blank".into(),
+        ));
+    }
+
+    if strength.is_some_and(|s| s.trim().is_empty()) {
+        return Err(FromSqlError::Other(
+            "medicine strength cannot be blank".into(),
+        ));
+    }
+    Ok(())
 }

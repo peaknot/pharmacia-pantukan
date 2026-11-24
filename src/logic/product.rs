@@ -18,7 +18,6 @@ mod tests {
     #[test]
     fn category_kind_maps_all_variants() {
         let drug = Drug {
-            generic_name: "Paracetamol".into(),
             brand_name: Some("Biogesic".into()),
             strength: Some("500 mg".into()),
         };
