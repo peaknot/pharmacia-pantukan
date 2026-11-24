@@ -1,14 +1,14 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use pharmacia_pantukan::db::open_in_memory;
 use pharmacia_pantukan::db::sql_types::{
-    load_kind_from_sql, load_kind_to_sql, load_status_from_sql, load_status_to_sql,
-    sale_status_from_sql, sale_status_to_sql,
+    category_from_sql, category_to_sql, load_kind_from_sql, load_kind_to_sql, load_status_from_sql,
+    load_status_to_sql, sale_status_from_sql, sale_status_to_sql,
 };
 use pharmacia_pantukan::logic;
 use pharmacia_pantukan::model::{
-    BatchId, CategoryKind, ELoadLine, ELoadLineId, GoodsLine, LoadBrand, LoadKind, LoadStatus,
-    MarkupRate, Network, PhoneNumber, PriceCents, ProductId, ProductStatus, PromoId, Sale, SaleId,
-    SaleStatus,
+    BatchId, Category, CategoryKind, Drug, ELoadLine, ELoadLineId, GoodsLine, LoadBrand, LoadKind,
+    LoadStatus, MarkupRate, Network, PhoneNumber, PriceCents, ProductId, ProductStatus, PromoId,
+    Sale, SaleId, SaleStatus,
 };
 use rusqlite::{Connection, params};
 
@@ -236,11 +236,8 @@ fn conversions_round_trip() {
     let bad_price: Result<PriceCents, _> = conn.query_row("SELECT -100", [], |r| r.get(0));
     assert!(bad_price.is_err());
 
-    let overflow_price: Result<PriceCents, _> = conn.query_row(
-        "SELECT ?1",
-        params![i64::from(u32::MAX) + 1],
-        |r| r.get(0),
-    );
+    let overflow_price: Result<PriceCents, _> =
+        conn.query_row("SELECT ?1", params![i64::from(u32::MAX) + 1], |r| r.get(0));
     assert!(overflow_price.is_err());
 
     let bad_rate: Result<MarkupRate, _> = conn.query_row("SELECT 100001", [], |r| r.get(0));
@@ -253,6 +250,46 @@ fn conversions_round_trip() {
     assert!(load_status_from_sql("pending", None, Some("REF".into())).is_err());
     assert!(load_kind_from_sql(None, PriceCents::ZERO).is_err());
     assert!(load_kind_from_sql(Some(PromoId(42)), PriceCents::ZERO).is_err());
+
+    // Multi-column Category conversion
+    for category in [
+        Category::Medicine(Drug {
+            brand_name: Some("Biogesic".into()),
+            strength: Some("500 mg".into()),
+        }),
+        Category::Medicine(Drug {
+            brand_name: None,
+            strength: None,
+        }),
+        Category::Cosmetics,
+        Category::Food,
+        Category::Beverage,
+        Category::Misc,
+    ] {
+        let (kind, brand, strength) = category_to_sql(&category);
+        let (kind_out, brand_out, strength_out): (CategoryKind, Option<String>, Option<String>) =
+            conn.query_row("SELECT ?1, ?2, ?3", params![kind, brand, strength], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(
+            category_from_sql(kind_out, brand_out, strength_out).unwrap(),
+            category
+        );
+    }
+
+    assert!(category_from_sql(CategoryKind::Food, Some("Brand".into()), None).is_err());
+    assert!(category_from_sql(CategoryKind::Beverage, None, Some("500 mg".into())).is_err());
+    assert!(
+        category_from_sql(
+            CategoryKind::Misc,
+            Some("Brand".into()),
+            Some("10 mg".into())
+        )
+        .is_err()
+    );
+    assert!(category_from_sql(CategoryKind::Medicine, Some("   ".into()), None).is_err());
+    assert!(category_from_sql(CategoryKind::Medicine, None, Some("".into())).is_err());
 }
 
 #[test]
@@ -286,7 +323,67 @@ fn goods_checks() {
         .is_ok()
     );
 
-    let pid = insert_product(&conn, "Biogesic", CategoryKind::Medicine, 350, 500);
+    // Unbranded medicine (brand_name = NULL, strength = NULL) is allowed
+    assert!(
+        conn.execute(
+            "INSERT INTO product (name, category, cost_cents, price_cents) VALUES ('Paracetamol', 'medicine', 200, 300)",
+            [],
+        )
+        .is_ok()
+    );
+
+    // Blank or whitespace-only brand_name or strength -> rejected
+    for (brand, strength) in [
+        (Some(""), None),
+        (Some("   "), None),
+        (None, Some("")),
+        (None, Some("   ")),
+    ] {
+        assert!(
+            conn.execute(
+                "INSERT INTO product (name, category, brand_name, strength, cost_cents, price_cents)
+                 VALUES ('Paracetamol', 'medicine', ?1, ?2, 200, 300)",
+                params![brand, strength],
+            )
+            .is_err()
+        );
+    }
+
+    // Non-medicine product with brand_name or strength -> rejected on INSERT
+    assert!(
+        conn.execute(
+            "INSERT INTO product (name, category, brand_name, cost_cents, price_cents)
+             VALUES ('SkyFlakes', 'food', 'M.Y. San', 700, 1000)",
+            [],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO product (name, category, strength, cost_cents, price_cents)
+             VALUES ('SkyFlakes', 'food', '500 mg', 700, 1000)",
+            [],
+        )
+        .is_err()
+    );
+
+    // Updating a branded medicine to a non-medicine category without clearing brand_name -> rejected
+    conn.execute(
+        "INSERT INTO product (name, category, brand_name, strength, cost_cents, price_cents)
+         VALUES ('Paracetamol', 'medicine', 'Biogesic', '500 mg', 350, 500)",
+        [],
+    )
+    .unwrap();
+    let branded_pid = conn.last_insert_rowid();
+    assert!(
+        conn.execute(
+            "UPDATE product SET category = 'food' WHERE id = ?1",
+            params![branded_pid],
+        )
+        .is_err()
+    );
+
+    let pid = insert_product(&conn, "Paracetamol", CategoryKind::Medicine, 350, 500);
 
     // qty_on_hand > qty_received
     assert!(
@@ -390,15 +487,7 @@ fn triggers() {
     let conn = open_in_memory().unwrap();
     let now = Utc::now();
 
-    // Medicine row on a food product -> rejected
     let food_id = insert_product(&conn, "SkyFlakes", CategoryKind::Food, 700, 1000);
-    assert!(
-        conn.execute(
-            "INSERT INTO medicine (product_id, generic_name) VALUES (?1, 'Paracetamol')",
-            params![food_id],
-        )
-        .is_err()
-    );
 
     // Globe promo on a Smart line -> rejected
     conn.execute(
