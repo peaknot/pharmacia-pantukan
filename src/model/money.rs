@@ -18,6 +18,20 @@ impl PriceCents {
     pub const fn cents(self) -> u32 {
         self.0
     }
+
+    pub const fn checked_add(self, rhs: Self) -> Option<Self> {
+        match self.0.checked_add(rhs.0) {
+            Some(cents) => Some(Self(cents)),
+            None => None,
+        }
+    }
+
+    pub const fn checked_mul(self, rhs: u32) -> Option<Self> {
+        match self.0.checked_mul(rhs) {
+            Some(cents) => Some(Self(cents)),
+            None => None,
+        }
+    }
 }
 
 impl TryFrom<&str> for PriceCents {
@@ -149,6 +163,21 @@ mod tests {
             Err(DecimalParseErr::OutOfRange)
         );
         assert_eq!(PriceCents::from_cents(1250).cents(), 1250);
+    }
+
+    #[test]
+    fn price_checked_arithmetic() {
+        let max = PriceCents::from_cents(u32::MAX);
+        assert_eq!(max.checked_add(PriceCents::ZERO), Some(max));
+        assert_eq!(max.checked_add(PriceCents::from_cents(1)), None);
+        assert_eq!(
+            PriceCents::from_cents(50_000).checked_mul(100_000),
+            None
+        );
+        assert_eq!(
+            PriceCents::from_cents(500).checked_mul(3),
+            Some(PriceCents::from_cents(1500))
+        );
     }
 
     #[test]

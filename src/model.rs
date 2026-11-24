@@ -13,6 +13,6 @@ pub use product::{
 };
 pub use sale::{
     ELoadLine, ELoadLineId, GoodsLine, LoadKind, LoadOutcome, LoadStatus, NewELoadLine, Sale,
-    SaleId, SaleStatus,
+    SaleFilter, SaleId, SaleStatus, SaleStatusKind, SaleSummary,
 };
-pub use stock::{BatchId, NewStockBatch, StockBatch};
+pub use stock::{BatchDeduction, BatchId, NewStockBatch, StockBatch};
