@@ -28,13 +28,21 @@ pub fn network_of(brand: LoadBrand) -> Network {
     }
 }
 
-// Amount + markup, rounded up to the whole peso. 2% of ₱75.00 -> ₱77.00.
-pub fn regular_load_price(rate: MarkupRate, load_amount: PriceCents) -> PriceCents {
+pub fn checked_regular_load_price(
+    rate: MarkupRate,
+    load_amount: PriceCents,
+) -> Option<PriceCents> {
     if rate.is_zero() {
-        return load_amount;
+        return Some(load_amount);
     }
 
-    pricing::round_up_to_peso(pricing::apply_markup(load_amount, rate))
+    let marked_up = pricing::checked_apply_markup(load_amount, rate)?;
+    pricing::checked_round_up_to_peso(marked_up)
+}
+
+// Amount + markup, rounded up to the whole peso. 2% of ₱75.00 -> ₱77.00.
+pub fn regular_load_price(rate: MarkupRate, load_amount: PriceCents) -> PriceCents {
+    checked_regular_load_price(rate, load_amount).expect("price overflow")
 }
 
 #[cfg(test)]
@@ -90,5 +98,14 @@ mod tests {
             regular_load_price(tiny_pct, PriceCents::try_from("10").unwrap()),
             PriceCents::try_from("11").unwrap()
         );
+    }
+
+    #[test]
+    fn checked_regular_load_price_returns_none_on_overflow() {
+        let two_pct = MarkupRate::try_from("2").unwrap();
+        let max = PriceCents::from_cents(u32::MAX);
+
+        assert_eq!(checked_regular_load_price(MarkupRate::ZERO, max), Some(max));
+        assert_eq!(checked_regular_load_price(two_pct, max), None);
     }
 }
