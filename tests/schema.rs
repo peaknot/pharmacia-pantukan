@@ -8,7 +8,7 @@ use pharmacia_pantukan::logic;
 use pharmacia_pantukan::model::{
     BatchId, Category, CategoryKind, Drug, ELoadLine, ELoadLineId, GoodsLine, LoadBrand, LoadKind,
     LoadStatus, MarkupRate, Network, PhoneNumber, PriceCents, ProductId, ProductStatus, PromoId,
-    Sale, SaleId, SaleStatus,
+    Sale, SaleId, SaleStatus, SaleStatusKind,
 };
 use rusqlite::{Connection, params};
 
@@ -157,6 +157,22 @@ fn conversions_round_trip() {
             .unwrap();
         assert_eq!(got, net);
     }
+
+    for kind in [
+        SaleStatusKind::New,
+        SaleStatusKind::OnGoing,
+        SaleStatusKind::Paused,
+        SaleStatusKind::Completed,
+        SaleStatusKind::Cancelled,
+    ] {
+        let got: SaleStatusKind = conn
+            .query_row("SELECT ?1", params![kind], |r| r.get(0))
+            .unwrap();
+        assert_eq!(got, kind);
+    }
+    let bad_sale_status: Result<SaleStatusKind, _> =
+        conn.query_row("SELECT 'bogus'", [], |r| r.get(0));
+    assert!(bad_sale_status.is_err());
 
     // Multi-column helpers
     for sale_status in [
@@ -697,4 +713,226 @@ fn views() {
 
     assert_eq!(view_total, logic::sale::compute_total(&sale));
     assert_eq!(view_total, PriceCents::try_from("66.00").unwrap());
+}
+
+#[test]
+fn sale_line_unique_and_safety_triggers() {
+    let conn = open_in_memory().unwrap();
+    let now = Utc::now();
+    let pid = insert_product(&conn, "Paracetamol", CategoryKind::Medicine, 350, 500);
+
+    // Duplicate (sale_id, product_id) in goods_line -> rejected
+    let dup_sale = insert_sale(&conn, "ongoing", None);
+    conn.execute(
+        "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+         VALUES (?1, ?2, 2, 350, 500)",
+        params![dup_sale, pid],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+             VALUES (?1, ?2, 1, 350, 500)",
+            params![dup_sale, pid],
+        )
+        .is_err()
+    );
+
+    // Completing an empty ongoing sale -> rejected
+    let empty_sale = insert_sale(&conn, "ongoing", None);
+    assert!(
+        conn.execute(
+            "UPDATE sale SET status = 'completed', closed_at = ?1 WHERE id = ?2",
+            params![now, empty_sale],
+        )
+        .is_err()
+    );
+
+    // Completing a sale with only a failed load -> rejected
+    let failed_only_sale = insert_sale(&conn, "ongoing", None);
+    conn.execute(
+        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents, status, resolved_at)
+         VALUES (?1, 'globe', '09171234567', 5000, 5200, 'failed', ?2)",
+        params![failed_only_sale, now],
+    )
+    .unwrap();
+    let failed_load_id = conn.last_insert_rowid();
+    assert!(
+        conn.execute(
+            "UPDATE sale SET status = 'completed', closed_at = ?1 WHERE id = ?2",
+            params![now, failed_only_sale],
+        )
+        .is_err()
+    );
+
+    // Updating a failed load -> rejected
+    assert!(
+        conn.execute(
+            "UPDATE eload_line SET status = 'sent', resolved_at = ?1 WHERE id = ?2",
+            params![now, failed_load_id],
+        )
+        .is_err()
+    );
+
+    // Sale with a sent load: cannot cancel, cannot update or delete the sent load, cannot delete sale
+    let sent_sale = insert_sale(&conn, "ongoing", None);
+    conn.execute(
+        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents, status, resolved_at, reference)
+         VALUES (?1, 'smart', '09191234567', 5000, 5100, 'sent', ?2, 'REF1')",
+        params![sent_sale, now],
+    )
+    .unwrap();
+    let sent_load_id = conn.last_insert_rowid();
+
+    assert!(
+        conn.execute(
+            "UPDATE sale SET status = 'cancelled', closed_at = ?1 WHERE id = ?2",
+            params![now, sent_sale],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "UPDATE eload_line SET reference = 'OTHER' WHERE id = ?1",
+            params![sent_load_id],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute("DELETE FROM eload_line WHERE id = ?1", params![sent_load_id])
+            .is_err()
+    );
+    assert!(
+        conn.execute("DELETE FROM sale WHERE id = ?1", params![sent_sale])
+            .is_err()
+    );
+
+    // Completed sale lines cannot be updated or deleted
+    conn.execute(
+        "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+         VALUES (?1, ?2, 1, 350, 500)",
+        params![sent_sale, pid],
+    )
+    .unwrap();
+    let completed_goods_id = conn.last_insert_rowid();
+    conn.execute(
+        "UPDATE sale SET status = 'completed', closed_at = ?1 WHERE id = ?2",
+        params![now, sent_sale],
+    )
+    .unwrap();
+
+    assert!(
+        conn.execute(
+            "UPDATE goods_line SET qty = 5 WHERE id = ?1",
+            params![completed_goods_id],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "DELETE FROM goods_line WHERE id = ?1",
+            params![completed_goods_id],
+        )
+        .is_err()
+    );
+
+    // Cancelled sale lines cannot be updated or deleted
+    let cancelled_sale = insert_sale(&conn, "ongoing", None);
+    conn.execute(
+        "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+         VALUES (?1, ?2, 2, 350, 500)",
+        params![cancelled_sale, pid],
+    )
+    .unwrap();
+    let cancelled_goods_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents)
+         VALUES (?1, 'globe', '09171234567', 5000, 5200)",
+        params![cancelled_sale],
+    )
+    .unwrap();
+    let cancelled_load_id = conn.last_insert_rowid();
+    conn.execute(
+        "UPDATE sale SET status = 'cancelled', closed_at = ?1 WHERE id = ?2",
+        params![now, cancelled_sale],
+    )
+    .unwrap();
+
+    assert!(
+        conn.execute(
+            "UPDATE goods_line SET qty = 1 WHERE id = ?1",
+            params![cancelled_goods_id],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "DELETE FROM goods_line WHERE id = ?1",
+            params![cancelled_goods_id],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "UPDATE eload_line SET status = 'failed', resolved_at = ?1 WHERE id = ?2",
+            params![now, cancelled_load_id],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "DELETE FROM eload_line WHERE id = ?1",
+            params![cancelled_load_id],
+        )
+        .is_err()
+    );
+
+    // Reparenting an open sale's goods_line (with a distinct product) or eload_line into a completed sale -> rejected
+    let pid2 = insert_product(&conn, "Ibuprofen", CategoryKind::Medicine, 400, 600);
+    let open_donor = insert_sale(&conn, "ongoing", None);
+    conn.execute(
+        "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+         VALUES (?1, ?2, 1, 400, 600)",
+        params![open_donor, pid2],
+    )
+    .unwrap();
+    let donor_goods_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents)
+         VALUES (?1, 'globe', '09171234567', 5000, 5200)",
+        params![open_donor],
+    )
+    .unwrap();
+    let donor_load_id = conn.last_insert_rowid();
+    assert!(
+        conn.execute(
+            "UPDATE goods_line SET sale_id = ?1 WHERE id = ?2",
+            params![sent_sale, donor_goods_id],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute(
+            "UPDATE eload_line SET sale_id = ?1 WHERE id = ?2",
+            params![sent_sale, donor_load_id],
+        )
+        .is_err()
+    );
+
+    // Deleting a new sale with a goods_line and pending eload_line still cascades cleanly
+    let draft_sale = insert_sale(&conn, "new", None);
+    conn.execute(
+        "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+         VALUES (?1, ?2, 1, 350, 500)",
+        params![draft_sale, pid],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents)
+         VALUES (?1, 'globe', '09171234567', 5000, 5200)",
+        params![draft_sale],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM sale WHERE id = ?1", params![draft_sale])
+        .unwrap();
 }
