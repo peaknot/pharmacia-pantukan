@@ -27,7 +27,19 @@ impl_id_to_sql!(ProductId);
 impl_id_to_sql!(BatchId);
 impl_id_to_sql!(SaleId);
 impl_id_to_sql!(PromoId);
-impl_id_to_sql!(ELoadLineId);
+
+impl ToSql for ELoadLineId {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(self.get()))
+    }
+}
+
+impl FromSql for ELoadLineId {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let line_no = u32::column_result(value)?;
+        Self::new(line_no).ok_or(FromSqlError::OutOfRange(0))
+    }
+}
 
 impl ToSql for PriceCents {
     fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {

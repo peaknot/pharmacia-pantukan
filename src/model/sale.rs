@@ -1,12 +1,12 @@
-use std::fmt;
-
 use chrono::{DateTime, Utc};
+use std::fmt;
+use std::num::NonZeroU32;
 
 use super::eload::{LoadBrand, PhoneNumber, PromoId};
 use super::money::PriceCents;
 use super::product::{ProductId, SortDir};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SaleId(pub i64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,8 +97,8 @@ pub enum LoadOutcome {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ELoadLineId(pub i64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ELoadLineId(NonZeroU32);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewELoadLine {
@@ -115,6 +115,28 @@ pub struct ELoadLine {
     pub recipient: PhoneNumber,
     pub price: PriceCents,
     pub status: LoadStatus,
+}
+
+impl ELoadLineId {
+    pub const FIRST: Self = Self(NonZeroU32::MIN);
+
+    pub const fn new(line_no: u32) -> Option<Self> {
+        match NonZeroU32::new(line_no) {
+            Some(n) => Some(Self(n)),
+            None => None,
+        }
+    }
+
+    pub const fn next(self) -> Option<Self> {
+        match self.0.checked_add(1) {
+            Some(n) => Some(Self(n)),
+            None => None,
+        }
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0.get()
+    }
 }
 
 impl fmt::Display for ELoadLineId {
@@ -135,5 +157,14 @@ mod tests {
         assert_eq!(filter.created_from, None);
         assert_eq!(filter.created_to, None);
         assert_eq!(filter.sort_dir, SortDir::Desc);
+    }
+
+    #[test]
+    fn eload_line_id_rejects_zero_and_advances() {
+        assert_eq!(ELoadLineId::new(0), None);
+        assert_eq!(ELoadLineId::new(1), Some(ELoadLineId::FIRST));
+        assert_eq!(ELoadLineId::FIRST.get(), 1);
+        assert_eq!(ELoadLineId::FIRST.next(), ELoadLineId::new(2));
+        assert_eq!(ELoadLineId::new(u32::MAX).unwrap().next(), None);
     }
 }

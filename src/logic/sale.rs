@@ -2,8 +2,8 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use crate::model::{
-    ELoadLine, ELoadLineId, GoodsLine, LoadOutcome, LoadStatus, PriceCents, ProductId, Sale,
-    SaleStatus,
+    ELoadLine, ELoadLineId, GoodsLine, LoadOutcome, LoadStatus, NewELoadLine, PriceCents,
+    ProductId, Sale, SaleStatus,
 };
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -160,10 +160,22 @@ pub fn remove_goods(mut sale: Sale, product_id: ProductId) -> Result<Sale, SaleE
     Ok(sale)
 }
 
-pub fn add_load(mut sale: Sale, line: ELoadLine) -> Result<Sale, SaleError> {
+pub fn add_load(mut sale: Sale, line: NewELoadLine, price: PriceCents) -> Result<Sale, SaleError> {
     ensure_editable(&sale)?;
 
-    sale.loads.push(line);
+    let next_id = match sale.loads.iter().map(|l| l.id).max() {
+        Some(max_id) => max_id.next().ok_or(SaleError::QtyOverflow)?,
+        None => ELoadLineId::FIRST,
+    };
+
+    sale.loads.push(ELoadLine {
+        id: next_id,
+        brand: line.brand,
+        kind: line.kind,
+        recipient: line.recipient,
+        price,
+        status: LoadStatus::Pending,
+    });
     sale.status = status_after_item_added(sale.status);
 
     try_compute_total(&sale).ok_or(SaleError::TotalOverflow)?;
@@ -283,17 +295,22 @@ mod tests {
         }
     }
 
-    fn sample_load(id: i64, price: &str, status: LoadStatus) -> ELoadLine {
-        ELoadLine {
-            id: ELoadLineId(id),
+    fn new_load() -> NewELoadLine {
+        NewELoadLine {
             brand: LoadBrand::Globe,
             kind: LoadKind::Regular {
                 amount: PriceCents::try_from("50").unwrap(),
             },
             recipient: PhoneNumber::parse("09171234567").unwrap(),
-            price: PriceCents::try_from(price).unwrap(),
-            status,
         }
+    }
+
+    fn cents(s: &str) -> PriceCents {
+        PriceCents::try_from(s).unwrap()
+    }
+
+    fn line_id(n: u32) -> ELoadLineId {
+        ELoadLineId::new(n).unwrap()
     }
 
     #[test]
@@ -307,29 +324,28 @@ mod tests {
             GoodsLine {
                 product_id: ProductId(1),
                 qty: 2,
-                unit_price: PriceCents::try_from("12.50").unwrap(),
+                unit_price: cents("12.50"),
             },
         )
         .unwrap();
 
         // load price = 52
         // total = 77 (52 + 25)
-        sale = add_load(
+        sale = add_load(sale, new_load(), cents("52")).unwrap();
+        sale = resolve_load(
             sale,
-            sample_load(
-                1,
-                "52",
-                LoadStatus::Sent {
-                    at: now,
-                    reference: Some("REF1".into()),
-                },
-            ),
+            line_id(1),
+            LoadOutcome::Sent {
+                reference: Some("REF1".into()),
+            },
+            now,
         )
         .unwrap();
 
-        sale = add_load(sale, sample_load(2, "52", LoadStatus::Failed { at: now })).unwrap();
+        sale = add_load(sale, new_load(), cents("52")).unwrap();
+        sale = resolve_load(sale, line_id(2), LoadOutcome::Failed, now).unwrap();
 
-        assert_eq!(compute_total(&sale), PriceCents::try_from("77.00").unwrap());
+        assert_eq!(compute_total(&sale), cents("77.00"));
     }
 
     #[test]
@@ -337,7 +353,7 @@ mod tests {
         let now = Utc::now();
 
         let ongoing = sample_sale(SaleStatus::OnGoing);
-        let with_pending = add_load(ongoing, sample_load(1, "52", LoadStatus::Pending)).unwrap();
+        let with_pending = add_load(ongoing, new_load(), cents("52")).unwrap();
         assert_eq!(
             complete(with_pending.clone(), now),
             Err(SaleError::PendingLoads)
@@ -345,7 +361,7 @@ mod tests {
 
         let with_sent = resolve_load(
             with_pending,
-            ELoadLineId(1),
+            line_id(1),
             LoadOutcome::Sent {
                 reference: Some("ABC".into()),
             },
@@ -353,11 +369,8 @@ mod tests {
         )
         .unwrap();
 
-        let with_failed = add_load(
-            with_sent,
-            sample_load(2, "52", LoadStatus::Failed { at: now }),
-        )
-        .unwrap();
+        let with_second = add_load(with_sent, new_load(), cents("52")).unwrap();
+        let with_failed = resolve_load(with_second, line_id(2), LoadOutcome::Failed, now).unwrap();
 
         let snapshot = with_failed.clone();
         let completed = complete(with_failed, now).unwrap();
@@ -385,7 +398,7 @@ mod tests {
         let line = GoodsLine {
             product_id: ProductId(1),
             qty: 1,
-            unit_price: PriceCents::try_from("10").unwrap(),
+            unit_price: cents("10"),
         };
 
         assert_eq!(add_goods(cancelled, line.clone()), Err(SaleError::Closed));
@@ -399,15 +412,11 @@ mod tests {
     fn resolve_load_rules() {
         let now = Utc::now();
 
-        let sale = add_load(
-            sample_sale(SaleStatus::OnGoing),
-            sample_load(1, "52", LoadStatus::Pending),
-        )
-        .unwrap();
+        let sale = add_load(sample_sale(SaleStatus::OnGoing), new_load(), cents("52")).unwrap();
 
         let resolved = resolve_load(
             sale.clone(),
-            ELoadLineId(1),
+            line_id(1),
             LoadOutcome::Sent {
                 reference: Some("TX123".into()),
             },
@@ -423,12 +432,12 @@ mod tests {
         );
 
         assert_eq!(
-            resolve_load(resolved, ELoadLineId(1), LoadOutcome::Failed, now),
-            Err(SaleError::LoadNotPending(ELoadLineId(1)))
+            resolve_load(resolved, line_id(1), LoadOutcome::Failed, now),
+            Err(SaleError::LoadNotPending(line_id(1)))
         );
         assert_eq!(
-            resolve_load(sale, ELoadLineId(99), LoadOutcome::Failed, now),
-            Err(SaleError::LoadNotFound(ELoadLineId(99)))
+            resolve_load(sale, line_id(99), LoadOutcome::Failed, now),
+            Err(SaleError::LoadNotFound(line_id(99)))
         );
     }
 
@@ -438,7 +447,7 @@ mod tests {
         let first = GoodsLine {
             product_id: ProductId(1),
             qty: 2,
-            unit_price: PriceCents::try_from("5.00").unwrap(),
+            unit_price: cents("5.00"),
         };
         let after_first = add_goods(new_sale, first).unwrap();
         assert_eq!(after_first.status, SaleStatus::OnGoing);
@@ -448,15 +457,12 @@ mod tests {
         let second = GoodsLine {
             product_id: ProductId(1),
             qty: 3,
-            unit_price: PriceCents::try_from("9.99").unwrap(),
+            unit_price: cents("9.99"),
         };
         let after_merge = add_goods(after_first, second).unwrap();
         assert_eq!(after_merge.goods.len(), 1);
         assert_eq!(after_merge.goods[0].qty, 5);
-        assert_eq!(
-            after_merge.goods[0].unit_price,
-            PriceCents::try_from("5.00").unwrap()
-        );
+        assert_eq!(after_merge.goods[0].unit_price, cents("5.00"));
     }
 
     #[test]
@@ -551,12 +557,14 @@ mod tests {
     #[test]
     fn add_load_promotes_new_and_rejects_paused() {
         let new_sale = sample_sale(SaleStatus::New);
-        let after_load = add_load(new_sale, sample_load(1, "52", LoadStatus::Pending)).unwrap();
+        let after_load = add_load(new_sale, new_load(), cents("52")).unwrap();
         assert_eq!(after_load.status, SaleStatus::OnGoing);
+        assert_eq!(after_load.loads[0].id, ELoadLineId::FIRST);
+        assert_eq!(after_load.loads[0].status, LoadStatus::Pending);
 
         let paused = pause(after_load).unwrap();
         assert_eq!(
-            add_load(paused, sample_load(2, "52", LoadStatus::Pending)),
+            add_load(paused, new_load(), cents("52")),
             Err(SaleError::Paused)
         );
     }
@@ -564,59 +572,46 @@ mod tests {
     #[test]
     fn remove_load_allows_only_pending_and_rejects_paused() {
         let now = Utc::now();
-        let sale = add_load(
-            sample_sale(SaleStatus::OnGoing),
-            sample_load(1, "52", LoadStatus::Pending),
-        )
-        .unwrap();
-        let sale = add_load(
-            sale,
-            sample_load(
-                2,
-                "52",
-                LoadStatus::Sent {
-                    at: now,
-                    reference: None,
-                },
-            ),
-        )
-        .unwrap();
-        let sale = add_load(sale, sample_load(3, "52", LoadStatus::Failed { at: now })).unwrap();
+        let sale = add_load(sample_sale(SaleStatus::OnGoing), new_load(), cents("52")).unwrap();
+        let sale = add_load(sale, new_load(), cents("52")).unwrap();
+        let sale =
+            resolve_load(sale, line_id(2), LoadOutcome::Sent { reference: None }, now).unwrap();
+        let sale = add_load(sale, new_load(), cents("52")).unwrap();
+        let sale = resolve_load(sale, line_id(3), LoadOutcome::Failed, now).unwrap();
 
         let paused = pause(sale.clone()).unwrap();
-        assert_eq!(remove_load(paused, ELoadLineId(1)), Err(SaleError::Paused));
+        assert_eq!(remove_load(paused, line_id(1)), Err(SaleError::Paused));
 
         assert_eq!(
-            remove_load(sale.clone(), ELoadLineId(2)),
-            Err(SaleError::LoadNotPending(ELoadLineId(2)))
+            remove_load(sale.clone(), line_id(2)),
+            Err(SaleError::LoadNotPending(line_id(2)))
         );
         assert_eq!(
-            remove_load(sale.clone(), ELoadLineId(3)),
-            Err(SaleError::LoadNotPending(ELoadLineId(3)))
+            remove_load(sale.clone(), line_id(3)),
+            Err(SaleError::LoadNotPending(line_id(3)))
         );
         assert_eq!(
-            remove_load(sale.clone(), ELoadLineId(99)),
-            Err(SaleError::LoadNotFound(ELoadLineId(99)))
+            remove_load(sale.clone(), line_id(99)),
+            Err(SaleError::LoadNotFound(line_id(99)))
         );
 
-        let removed = remove_load(sale, ELoadLineId(1)).unwrap();
+        let removed = remove_load(sale, line_id(1)).unwrap();
         assert_eq!(removed.loads.len(), 2);
-        assert!(removed.loads.iter().all(|l| l.id != ELoadLineId(1)));
+        assert!(removed.loads.iter().all(|l| l.id != line_id(1)));
+
+        let readded = add_load(removed, new_load(), cents("52")).unwrap();
+        assert_eq!(readded.loads.last().unwrap().id, line_id(4));
     }
 
     #[test]
     fn resolve_load_allowed_while_paused() {
         let now = Utc::now();
-        let sale = add_load(
-            sample_sale(SaleStatus::New),
-            sample_load(1, "52", LoadStatus::Pending),
-        )
-        .unwrap();
+        let sale = add_load(sample_sale(SaleStatus::New), new_load(), cents("52")).unwrap();
         let paused = pause(sale).unwrap();
 
         let resolved = resolve_load(
             paused,
-            ELoadLineId(1),
+            line_id(1),
             LoadOutcome::Sent {
                 reference: Some("OK".into()),
             },
@@ -639,8 +634,8 @@ mod tests {
         let empty = sample_sale(SaleStatus::OnGoing);
         assert_eq!(complete(empty.clone(), now), Err(SaleError::EmptySale));
 
-        let failed_only =
-            add_load(empty, sample_load(1, "52", LoadStatus::Failed { at: now })).unwrap();
+        let failed_only = add_load(empty, new_load(), cents("52")).unwrap();
+        let failed_only = resolve_load(failed_only, line_id(1), LoadOutcome::Failed, now).unwrap();
         assert_eq!(complete(failed_only, now), Err(SaleError::EmptySale));
 
         let new_sale = sample_sale(SaleStatus::New);
@@ -656,31 +651,25 @@ mod tests {
     #[test]
     fn cancel_rejects_sent_loads_but_allows_pending_or_failed() {
         let now = Utc::now();
-        let with_pending_and_failed = add_load(
-            add_load(
-                sample_sale(SaleStatus::OnGoing),
-                sample_load(1, "52", LoadStatus::Pending),
-            )
-            .unwrap(),
-            sample_load(2, "52", LoadStatus::Failed { at: now }),
+        let with_two = add_load(
+            add_load(sample_sale(SaleStatus::OnGoing), new_load(), cents("52")).unwrap(),
+            new_load(),
+            cents("52"),
         )
         .unwrap();
+        let with_pending_and_failed =
+            resolve_load(with_two, line_id(2), LoadOutcome::Failed, now).unwrap();
         let cancelled = cancel(with_pending_and_failed, now).unwrap();
         assert_eq!(
             cancelled.status,
             SaleStatus::Cancelled { cancelled_at: now }
         );
 
-        let with_sent = add_load(
-            sample_sale(SaleStatus::OnGoing),
-            sample_load(
-                3,
-                "52",
-                LoadStatus::Sent {
-                    at: now,
-                    reference: None,
-                },
-            ),
+        let with_sent = resolve_load(
+            add_load(sample_sale(SaleStatus::OnGoing), new_load(), cents("52")).unwrap(),
+            line_id(1),
+            LoadOutcome::Sent { reference: None },
+            now,
         )
         .unwrap();
         assert_eq!(cancel(with_sent, now), Err(SaleError::HasSentLoads));
@@ -697,7 +686,7 @@ mod tests {
                 GoodsLine {
                     product_id: ProductId(1),
                     qty: 100_000,
-                    unit_price: PriceCents::try_from("500.00").unwrap(),
+                    unit_price: cents("500.00"),
                 },
             ),
             Err(SaleError::TotalOverflow)
@@ -733,7 +722,7 @@ mod tests {
 
         // add_load pushing total past u32::MAX
         assert_eq!(
-            add_load(big, sample_load(1, "2.00", LoadStatus::Pending)),
+            add_load(big, new_load(), cents("2.00")),
             Err(SaleError::TotalOverflow)
         );
     }

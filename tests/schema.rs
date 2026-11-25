@@ -112,11 +112,20 @@ fn conversions_round_trip() {
         PromoId(10)
     );
 
+    let line_11 = ELoadLineId::new(11).unwrap();
     assert_eq!(
-        conn.query_row("SELECT ?1", params![ELoadLineId(11)], |r| r
+        conn.query_row("SELECT ?1", params![line_11], |r| r
             .get::<_, ELoadLineId>(0))
             .unwrap(),
-        ELoadLineId(11)
+        line_11
+    );
+    assert!(
+        conn.query_row("SELECT 0", [], |r| r.get::<_, ELoadLineId>(0))
+            .is_err()
+    );
+    assert!(
+        conn.query_row("SELECT -1", [], |r| r.get::<_, ELoadLineId>(0))
+            .is_err()
     );
 
     for status in [ProductStatus::Active, ProductStatus::Inactive] {
@@ -448,11 +457,23 @@ fn eload_checks() {
     let conn = open_in_memory().unwrap();
     let sale_id = insert_sale(&conn, "ongoing", None);
 
+    // Non-positive line_no
+    for bad_line_no in [0, -1] {
+        assert!(
+            conn.execute(
+                "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents)
+                 VALUES (?1, ?2, 'globe', '09171234567', 5000, 5200)",
+                params![sale_id, bad_line_no],
+            )
+            .is_err()
+        );
+    }
+
     // Bad recipient
     assert!(
         conn.execute(
-            "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents)
-             VALUES (?1, 'globe', '12345', 5000, 5200)",
+            "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents)
+             VALUES (?1, 1, 'globe', '12345', 5000, 5200)",
             params![sale_id],
         )
         .is_err()
@@ -461,8 +482,8 @@ fn eload_checks() {
     // Price below load amount
     assert!(
         conn.execute(
-            "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents)
-             VALUES (?1, 'globe', '09171234567', 5000, 4900)",
+            "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents)
+             VALUES (?1, 1, 'globe', '09171234567', 5000, 4900)",
             params![sale_id],
         )
         .is_err()
@@ -471,8 +492,8 @@ fn eload_checks() {
     // Sent with no resolved_at
     assert!(
         conn.execute(
-            "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents, status)
-             VALUES (?1, 'globe', '09171234567', 5000, 5200, 'sent')",
+            "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents, status)
+             VALUES (?1, 1, 'globe', '09171234567', 5000, 5200, 'sent')",
             params![sale_id],
         )
         .is_err()
@@ -481,8 +502,8 @@ fn eload_checks() {
     // Reference on a pending line
     assert!(
         conn.execute(
-            "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents, status, reference)
-             VALUES (?1, 'globe', '09171234567', 5000, 5200, 'pending', 'REF1')",
+            "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents, status, reference)
+             VALUES (?1, 1, 'globe', '09171234567', 5000, 5200, 'pending', 'REF1')",
             params![sale_id],
         )
         .is_err()
@@ -517,8 +538,8 @@ fn triggers() {
     let sale_id = insert_sale(&conn, "ongoing", None);
     assert!(
         conn.execute(
-            "INSERT INTO eload_line (sale_id, brand, promo_id, recipient, load_amount_cents, price_cents)
-             VALUES (?1, 'smart', ?2, '09171234567', 5000, 5200)",
+            "INSERT INTO eload_line (sale_id, line_no, brand, promo_id, recipient, load_amount_cents, price_cents)
+             VALUES (?1, 1, 'smart', ?2, '09171234567', 5000, 5200)",
             params![sale_id, promo_id],
         )
         .is_err()
@@ -526,8 +547,8 @@ fn triggers() {
 
     // Add a pending load -> completing fails
     conn.execute(
-        "INSERT INTO eload_line (sale_id, brand, promo_id, recipient, load_amount_cents, price_cents)
-         VALUES (?1, 'globe', ?2, '09171234567', 5000, 5200)",
+        "INSERT INTO eload_line (sale_id, line_no, brand, promo_id, recipient, load_amount_cents, price_cents)
+         VALUES (?1, 1, 'globe', ?2, '09171234567', 5000, 5200)",
         params![sale_id, promo_id],
     )
     .unwrap();
@@ -573,8 +594,8 @@ fn triggers() {
     );
     assert!(
         conn.execute(
-            "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents)
-             VALUES (?1, 'globe', '09171234567', 5000, 5200)",
+            "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents)
+             VALUES (?1, 2, 'globe', '09171234567', 5000, 5200)",
             params![sale_id],
         )
         .is_err()
@@ -654,15 +675,15 @@ fn views() {
     .unwrap();
 
     conn.execute(
-        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents, status, resolved_at, reference)
-         VALUES (?1, 'smart', '09191234567', 5000, 5100, 'sent', ?2, 'R1')",
+        "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents, status, resolved_at, reference)
+         VALUES (?1, 1, 'smart', '09191234567', 5000, 5100, 'sent', ?2, 'R1')",
         params![sale_id, now],
     )
     .unwrap();
 
     conn.execute(
-        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents, status, resolved_at)
-         VALUES (?1, 'globe', '09171234567', 10000, 10200, 'failed', ?2)",
+        "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents, status, resolved_at)
+         VALUES (?1, 2, 'globe', '09171234567', 10000, 10200, 'failed', ?2)",
         params![sale_id, now],
     )
     .unwrap();
@@ -686,7 +707,7 @@ fn views() {
         }],
         loads: vec![
             ELoadLine {
-                id: ELoadLineId(1),
+                id: ELoadLineId::new(1).unwrap(),
                 brand: LoadBrand::Smart,
                 kind: LoadKind::Regular {
                     amount: PriceCents::from_cents(5000),
@@ -699,7 +720,7 @@ fn views() {
                 },
             },
             ELoadLine {
-                id: ELoadLineId(2),
+                id: ELoadLineId::new(2).unwrap(),
                 brand: LoadBrand::Globe,
                 kind: LoadKind::Regular {
                     amount: PriceCents::from_cents(10000),
@@ -738,6 +759,22 @@ fn sale_line_unique_and_safety_triggers() {
         .is_err()
     );
 
+    // Duplicate (sale_id, line_no) in eload_line -> rejected, while same line_no on another sale succeeds
+    conn.execute(
+        "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents)
+         VALUES (?1, 1, 'globe', '09171234567', 5000, 5200)",
+        params![dup_sale],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents)
+             VALUES (?1, 1, 'smart', '09191234567', 3000, 3100)",
+            params![dup_sale],
+        )
+        .is_err()
+    );
+
     // Completing an empty ongoing sale -> rejected
     let empty_sale = insert_sale(&conn, "ongoing", None);
     assert!(
@@ -751,8 +788,8 @@ fn sale_line_unique_and_safety_triggers() {
     // Completing a sale with only a failed load -> rejected
     let failed_only_sale = insert_sale(&conn, "ongoing", None);
     conn.execute(
-        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents, status, resolved_at)
-         VALUES (?1, 'globe', '09171234567', 5000, 5200, 'failed', ?2)",
+        "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents, status, resolved_at)
+         VALUES (?1, 1, 'globe', '09171234567', 5000, 5200, 'failed', ?2)",
         params![failed_only_sale, now],
     )
     .unwrap();
@@ -777,8 +814,8 @@ fn sale_line_unique_and_safety_triggers() {
     // Sale with a sent load: cannot cancel, cannot update or delete the sent load, cannot delete sale
     let sent_sale = insert_sale(&conn, "ongoing", None);
     conn.execute(
-        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents, status, resolved_at, reference)
-         VALUES (?1, 'smart', '09191234567', 5000, 5100, 'sent', ?2, 'REF1')",
+        "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents, status, resolved_at, reference)
+         VALUES (?1, 1, 'smart', '09191234567', 5000, 5100, 'sent', ?2, 'REF1')",
         params![sent_sale, now],
     )
     .unwrap();
@@ -799,8 +836,11 @@ fn sale_line_unique_and_safety_triggers() {
         .is_err()
     );
     assert!(
-        conn.execute("DELETE FROM eload_line WHERE id = ?1", params![sent_load_id])
-            .is_err()
+        conn.execute(
+            "DELETE FROM eload_line WHERE id = ?1",
+            params![sent_load_id]
+        )
+        .is_err()
     );
     assert!(
         conn.execute("DELETE FROM sale WHERE id = ?1", params![sent_sale])
@@ -846,8 +886,8 @@ fn sale_line_unique_and_safety_triggers() {
     .unwrap();
     let cancelled_goods_id = conn.last_insert_rowid();
     conn.execute(
-        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents)
-         VALUES (?1, 'globe', '09171234567', 5000, 5200)",
+        "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents)
+         VALUES (?1, 1, 'globe', '09171234567', 5000, 5200)",
         params![cancelled_sale],
     )
     .unwrap();
@@ -898,8 +938,8 @@ fn sale_line_unique_and_safety_triggers() {
     .unwrap();
     let donor_goods_id = conn.last_insert_rowid();
     conn.execute(
-        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents)
-         VALUES (?1, 'globe', '09171234567', 5000, 5200)",
+        "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents)
+         VALUES (?1, 2, 'globe', '09171234567', 5000, 5200)",
         params![open_donor],
     )
     .unwrap();
@@ -928,8 +968,8 @@ fn sale_line_unique_and_safety_triggers() {
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO eload_line (sale_id, brand, recipient, load_amount_cents, price_cents)
-         VALUES (?1, 'globe', '09171234567', 5000, 5200)",
+        "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents)
+         VALUES (?1, 1, 'globe', '09171234567', 5000, 5200)",
         params![draft_sale],
     )
     .unwrap();
