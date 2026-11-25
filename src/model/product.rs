@@ -93,6 +93,14 @@ pub enum SortDir {
     Asc,
     Desc,
 }
+impl AsRef<str> for SortDir {
+    fn as_ref(&self) -> &str {
+        match self {
+            Self::Asc => "s.created_at ASC, s.id ASC",
+            Self::Desc => "s.created_at DESC, s.id DESC",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProductFilter {
