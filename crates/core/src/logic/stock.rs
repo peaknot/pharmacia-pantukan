@@ -98,7 +98,7 @@ fn is_eligible(batch: &StockBatch, product_id: ProductId, today: NaiveDate) -> b
         && batch.expiry.is_none_or(|d| d >= today)
 }
 
-fn fefo_key(batch: &StockBatch) -> (bool, Option<NaiveDate>, DateTime<Utc>, i64) {
+pub(crate) fn fefo_key(batch: &StockBatch) -> (bool, Option<NaiveDate>, DateTime<Utc>, i64) {
     (
         // Option<T> orders None < Some, and this would prioritize items that has no expiry.
         // However by checking if a batch does not have expiry (is_none = true;), the boolean

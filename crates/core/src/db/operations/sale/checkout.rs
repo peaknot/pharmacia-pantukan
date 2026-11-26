@@ -1,6 +1,7 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
+use crate::db::operations::map_stock_batch_row;
 use crate::db::operations::sale::SaleOpError;
 use crate::db::operations::sale::read::load_sale;
 use crate::db::operations::sale::write::update_sale_status;
@@ -63,16 +64,6 @@ fn load_in_stock_batches(
          WHERE product_id = ?1 AND qty_on_hand > 0",
     )?;
 
-    let rows = stmt.query_map(params![product_id], |row| {
-        Ok(StockBatch {
-            id: row.get(0)?,
-            product_id: row.get(1)?,
-            qty_received: row.get(2)?,
-            qty_on_hand: row.get(3)?,
-            unit_cost: row.get(4)?,
-            expiry: row.get(5)?,
-            received_at: row.get(6)?,
-        })
-    })?;
-    rows.collect()
+    stmt.query_map(params![product_id], map_stock_batch_row)?
+        .collect()
 }

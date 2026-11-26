@@ -1,5 +1,6 @@
 pub mod get;
 pub mod list;
+pub mod product;
 pub mod sale;
 
 use chrono::NaiveDate;
@@ -7,7 +8,9 @@ use rusqlite::types::Type;
 use rusqlite::{Row, ToSql};
 
 use super::sql_types;
-use crate::model::{CategoryKind, Product, ProductId, ProductSortBy, ProductWithStock, SortDir};
+use crate::model::{
+    CategoryKind, Product, ProductId, ProductSortBy, ProductWithStock, SortDir, StockBatch,
+};
 
 pub const BASE_SELECT: &str = "\
 SELECT p.id,
@@ -110,6 +113,18 @@ pub(super) fn map_product_row(row: &Row<'_>) -> rusqlite::Result<ProductWithStoc
         product,
         on_hand,
         next_expiry,
+    })
+}
+
+pub(super) fn map_stock_batch_row(row: &Row<'_>) -> rusqlite::Result<StockBatch> {
+    Ok(StockBatch {
+        id: row.get(0)?,
+        product_id: row.get(1)?,
+        qty_received: row.get(2)?,
+        qty_on_hand: row.get(3)?,
+        unit_cost: row.get(4)?,
+        expiry: row.get(5)?,
+        received_at: row.get(6)?,
     })
 }
 
