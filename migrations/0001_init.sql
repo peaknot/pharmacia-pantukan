@@ -63,7 +63,8 @@ CREATE TABLE goods_line (
     product_id       INTEGER NOT NULL REFERENCES product(id),
     qty              INTEGER NOT NULL CHECK (qty > 0),
     unit_cost_cents  INTEGER NOT NULL CHECK (unit_cost_cents >= 0), -- snapshotted at sale time for profit reports
-    unit_price_cents INTEGER NOT NULL CHECK (unit_price_cents >= 0)
+    unit_price_cents INTEGER NOT NULL CHECK (unit_price_cents >= 0),
+    UNIQUE (sale_id, product_id)
 ) STRICT;
 CREATE INDEX goods_line_sale    ON goods_line(sale_id);
 CREATE INDEX goods_line_product ON goods_line(product_id);
@@ -71,6 +72,7 @@ CREATE INDEX goods_line_product ON goods_line(product_id);
 CREATE TABLE eload_line (
     id                INTEGER PRIMARY KEY,
     sale_id           INTEGER NOT NULL REFERENCES sale(id) ON DELETE CASCADE,
+    line_no           INTEGER NOT NULL CHECK (line_no > 0),
     brand             TEXT    NOT NULL CHECK (brand IN ('smart','tnt','globe','tm')),
     promo_id          INTEGER REFERENCES eload_promo(id),          -- NULL = regular load
     recipient         TEXT    NOT NULL
@@ -82,7 +84,8 @@ CREATE TABLE eload_line (
     reference         TEXT,
     resolved_at       TEXT,
     CHECK ((status IN ('sent','failed')) = (resolved_at IS NOT NULL)),
-    CHECK (reference IS NULL OR status = 'sent')
+    CHECK (reference IS NULL OR status = 'sent'),
+    UNIQUE (sale_id, line_no)
 ) STRICT;
 CREATE INDEX eload_line_sale      ON eload_line(sale_id);
 CREATE INDEX eload_line_pending   ON eload_line(status) WHERE status = 'pending';
@@ -119,6 +122,51 @@ BEFORE INSERT ON eload_line
 WHEN NEW.promo_id IS NOT NULL
  AND (SELECT brand FROM eload_promo WHERE id = NEW.promo_id) IS NOT NEW.brand
 BEGIN SELECT RAISE(ABORT, 'promo brand does not match line brand'); END;
+
+CREATE TRIGGER sale_no_cancel_with_sent_loads
+BEFORE UPDATE OF status ON sale
+WHEN NEW.status = 'cancelled'
+ AND EXISTS (SELECT 1 FROM eload_line WHERE sale_id = NEW.id AND status = 'sent')
+BEGIN SELECT RAISE(ABORT, 'cannot cancel a sale with sent loads'); END;
+
+CREATE TRIGGER sale_complete_not_empty
+BEFORE UPDATE OF status ON sale
+WHEN NEW.status = 'completed'
+ AND NOT EXISTS (SELECT 1 FROM goods_line WHERE sale_id = NEW.id)
+ AND NOT EXISTS (SELECT 1 FROM eload_line WHERE sale_id = NEW.id AND status = 'sent')
+BEGIN SELECT RAISE(ABORT, 'cannot complete an empty sale'); END;
+
+CREATE TRIGGER goods_line_no_update_closed
+BEFORE UPDATE ON goods_line
+WHEN OLD.sale_id <> NEW.sale_id
+  OR (SELECT status FROM sale WHERE id = OLD.sale_id) IN ('completed','cancelled')
+BEGIN SELECT RAISE(ABORT, 'closed sale lines cannot be modified'); END;
+
+CREATE TRIGGER goods_line_no_delete_closed
+BEFORE DELETE ON goods_line
+WHEN (SELECT status FROM sale WHERE id = OLD.sale_id) IN ('completed','cancelled')
+BEGIN SELECT RAISE(ABORT, 'closed sale lines cannot be deleted'); END;
+
+CREATE TRIGGER eload_line_no_update_closed
+BEFORE UPDATE ON eload_line
+WHEN OLD.sale_id <> NEW.sale_id
+  OR (SELECT status FROM sale WHERE id = OLD.sale_id) IN ('completed','cancelled')
+BEGIN SELECT RAISE(ABORT, 'closed sale lines cannot be modified'); END;
+
+CREATE TRIGGER eload_line_no_delete_closed
+BEFORE DELETE ON eload_line
+WHEN (SELECT status FROM sale WHERE id = OLD.sale_id) IN ('completed','cancelled')
+BEGIN SELECT RAISE(ABORT, 'closed sale lines cannot be deleted'); END;
+
+CREATE TRIGGER eload_line_resolved_is_final
+BEFORE UPDATE ON eload_line
+WHEN OLD.status IN ('sent','failed')
+BEGIN SELECT RAISE(ABORT, 'resolved load lines are final'); END;
+
+CREATE TRIGGER eload_line_no_delete_sent
+BEFORE DELETE ON eload_line
+WHEN OLD.status = 'sent'
+BEGIN SELECT RAISE(ABORT, 'sent load lines cannot be deleted'); END;
 
 ------------------------------------------------------------ views
 CREATE VIEW product_stock AS
