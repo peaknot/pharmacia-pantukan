@@ -63,10 +63,10 @@ pub(super) fn load_sale(conn: &Connection, id: SaleId) -> Result<Option<Sale>, D
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut loads_stmt = conn.prepare(
-        "SELECT id, brand, promo_id, recipient, load_amount_cents, price_cents, status, reference, resolved_at
+        "SELECT line_no, brand, promo_id, recipient, load_amount_cents, price_cents, status, reference, resolved_at
          FROM eload_line
          WHERE sale_id = ?1
-         ORDER BY id ASC",
+         ORDER BY line_no ASC",
     )?;
 
     let loads = loads_stmt
@@ -147,11 +147,7 @@ fn map_eload_line(row: &Row<'_>) -> rusqlite::Result<ELoadLine> {
 
     let kind = sql_types::load_kind_from_sql(promo_id, load_amount).map_err(|err| {
         let ty = row.get_ref(4).map_or(Type::Null, |v| v.data_type());
-        rusqlite::Error::FromSqlConversionFailure(
-            4,
-            ty,
-            format!("eload_line {}: {err}", id.0).into(),
-        )
+        rusqlite::Error::FromSqlConversionFailure(4, ty, format!("eload_line {}: {err}", id).into())
     })?;
 
     let raw_status: String = row.get(6)?;
@@ -164,7 +160,7 @@ fn map_eload_line(row: &Row<'_>) -> rusqlite::Result<ELoadLine> {
             rusqlite::Error::FromSqlConversionFailure(
                 6,
                 ty,
-                format!("eload_line {}: {err}", id.0).into(),
+                format!("eload_line {}: {err}", id).into(),
             )
         })?;
 
