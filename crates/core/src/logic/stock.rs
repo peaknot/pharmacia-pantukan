@@ -1,7 +1,7 @@
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use thiserror::Error;
 
-use crate::model::{BatchDeduction, ProductId, StockBatch};
+use crate::model::{BatchDeduction, BatchId, NewStockBatch, ProductId, StockBatch};
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum StockError {
@@ -16,6 +16,25 @@ pub enum StockError {
         requested: u32,
         available: u32,
     },
+}
+
+pub fn validate_new_batch(batch: NewStockBatch) -> Result<NewStockBatch, StockError> {
+    if batch.qty_received == 0 {
+        return Err(StockError::InvalidQty);
+    }
+    Ok(batch)
+}
+
+pub fn next_fefo_batch_id(
+    batches: &[StockBatch],
+    product_id: ProductId,
+    today: NaiveDate,
+) -> Option<BatchId> {
+    batches
+        .iter()
+        .filter(|b| is_eligible(b, product_id, today))
+        .min_by_key(|b| fefo_key(b))
+        .map(|b| b.id)
 }
 
 pub fn allocate_fefo(
@@ -57,12 +76,10 @@ fn check_elgibility_and_availability(
 ) -> Result<Vec<&StockBatch>, StockError> {
     let mut eligible: Vec<&StockBatch> = batches
         .iter()
-        .filter(|b| {
-            b.product_id == product_id && b.qty_on_hand > 0 && b.expiry.is_none_or(|d| d >= today)
-        })
+        .filter(|b| is_eligible(b, product_id, today))
         .collect();
 
-    eligible.sort_by_key(|b| (b.expiry.is_none(), b.expiry, b.received_at, b.id.0));
+    eligible.sort_by_key(|b| fefo_key(b));
 
     let available: u64 = eligible.iter().map(|b| u64::from(b.qty_on_hand)).sum();
     if available < u64::from(needed) {
@@ -75,12 +92,104 @@ fn check_elgibility_and_availability(
     Ok(eligible)
 }
 
+fn is_eligible(batch: &StockBatch, product_id: ProductId, today: NaiveDate) -> bool {
+    batch.product_id == product_id
+        && batch.qty_on_hand > 0
+        && batch.expiry.is_none_or(|d| d >= today)
+}
+
+fn fefo_key(batch: &StockBatch) -> (bool, Option<NaiveDate>, DateTime<Utc>, i64) {
+    (
+        // Option<T> orders None < Some, and this would prioritize items that has no expiry.
+        // However by checking if a batch does not have expiry (is_none = true;), the boolean
+        // ordering is false < true, which means batches that has no expiry
+        // will be sorted after the batches that has expiry (false)
+        batch.expiry.is_none(),
+        batch.expiry,
+        batch.received_at,
+        batch.id.0,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::{DateTime, TimeZone, Utc};
 
     use super::*;
-    use crate::model::{BatchId, PriceCents};
+    use crate::model::{BatchId, NewStockBatch, PriceCents};
+
+    #[test]
+    fn validate_new_batch_rejects_zero_and_accepts_positive_qty() {
+        let zero = NewStockBatch {
+            product_id: ProductId(10),
+            qty_received: 0,
+            unit_cost: PriceCents::from_cents(100),
+            expiry: Some(date(2026, 12, 1)),
+            received_at: ts(8),
+        };
+        assert_eq!(validate_new_batch(zero), Err(StockError::InvalidQty));
+
+        for expiry in [Some(date(2026, 12, 1)), Some(date(2026, 1, 1)), None] {
+            let valid = NewStockBatch {
+                product_id: ProductId(10),
+                qty_received: 5,
+                unit_cost: PriceCents::from_cents(250),
+                expiry,
+                received_at: ts(9),
+            };
+            assert_eq!(validate_new_batch(valid.clone()), Ok(valid));
+        }
+    }
+
+    #[test]
+    fn next_fefo_picks_earliest_non_expired_and_tiebreaks_like_allocate_fefo() {
+        let today = date(2026, 11, 24);
+        let batches = vec![
+            batch(1, 99, 10, Some(date(2026, 11, 25)), ts(8)),
+            batch(2, 10, 10, Some(date(2026, 11, 23)), ts(8)),
+            batch(3, 10, 0, Some(today), ts(8)),
+            batch(4, 10, 5, Some(date(2026, 12, 1)), ts(10)),
+            batch(5, 10, 3, Some(today), ts(9)),
+            batch(6, 10, 2, Some(today), ts(8)),
+            batch(7, 10, 2, Some(today), ts(8)),
+        ];
+
+        let expected = allocate_fefo(ProductId(10), &batches, 1, today).unwrap()[0].batch_id;
+        assert_eq!(expected, BatchId(6));
+        assert_eq!(
+            next_fefo_batch_id(&batches, ProductId(10), today),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn next_fefo_uses_undated_after_dated_and_returns_none_when_unavailable() {
+        let today = date(2026, 11, 24);
+
+        let undated_only = vec![batch(1, 10, 4, None, ts(9)), batch(2, 10, 2, None, ts(8))];
+        assert_eq!(
+            next_fefo_batch_id(&undated_only, ProductId(10), today),
+            Some(BatchId(2))
+        );
+
+        let dated_and_undated = vec![
+            batch(2, 10, 2, None, ts(8)),
+            batch(3, 10, 1, Some(date(2027, 1, 1)), ts(10)),
+        ];
+        assert_eq!(
+            next_fefo_batch_id(&dated_and_undated, ProductId(10), today),
+            Some(BatchId(3))
+        );
+
+        assert_eq!(next_fefo_batch_id(&[], ProductId(10), today), None);
+
+        let unavailable = vec![
+            batch(1, 10, 0, Some(date(2027, 1, 1)), ts(8)),
+            batch(2, 10, 5, Some(date(2026, 11, 23)), ts(9)),
+            batch(3, 99, 5, Some(date(2027, 1, 1)), ts(9)),
+        ];
+        assert_eq!(next_fefo_batch_id(&unavailable, ProductId(10), today), None);
+    }
 
     fn date(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
