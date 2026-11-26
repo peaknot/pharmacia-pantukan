@@ -1,0 +1,11 @@
+[package]
+name = "pharmacia-ui"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "pharmacia-pantukan"
+path = "src/main.rs"
+
+[dependencies]
+pharmacia-core = { path = "../core" }

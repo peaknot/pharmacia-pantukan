@@ -1,14 +1,14 @@
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
-use pharmacia_pantukan::db::open_in_memory;
-use pharmacia_pantukan::db::operations::get::get_product;
-use pharmacia_pantukan::db::operations::sale::{
+use pharmacia_core::db::open_in_memory;
+use pharmacia_core::db::operations::get::get_product;
+use pharmacia_core::db::operations::sale::{
     SaleOpError, add_goods, add_load, cancel_sale, complete_sale, create_sale, get_sale,
     list_sales, pause_sale, remove_goods, remove_load, resolve_load, resume_sale, set_goods_qty,
 };
-use pharmacia_pantukan::db::sql_types::category_to_sql;
-use pharmacia_pantukan::logic::sale::SaleError;
-use pharmacia_pantukan::logic::stock::StockError;
-use pharmacia_pantukan::model::{
+use pharmacia_core::db::sql_types::category_to_sql;
+use pharmacia_core::logic::sale::SaleError;
+use pharmacia_core::logic::stock::StockError;
+use pharmacia_core::model::{
     BatchId, Category, ELoadLine, ELoadLineId, GoodsLine, LoadBrand, LoadKind, LoadOutcome,
     LoadStatus, MarkupRate, Network, NewELoadLine, PhoneNumber, PriceCents, ProductId,
     ProductStatus, PromoId, Sale, SaleFilter, SaleId, SaleStatus, SaleStatusKind, SaleSummary,
@@ -1530,7 +1530,7 @@ fn inactive_product_blocked_in_set_goods_qty_and_complete_sale_with_rollback() {
 
 #[test]
 fn get_sale_works_inside_transaction_and_reads_consistent_wal_snapshot() {
-    use pharmacia_pantukan::db::open;
+    use pharmacia_core::db::open;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},

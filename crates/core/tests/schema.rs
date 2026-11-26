@@ -1,11 +1,11 @@
 use chrono::{DateTime, NaiveDate, Utc};
-use pharmacia_pantukan::db::open_in_memory;
-use pharmacia_pantukan::db::sql_types::{
+use pharmacia_core::db::open_in_memory;
+use pharmacia_core::db::sql_types::{
     category_from_sql, category_to_sql, load_kind_from_sql, load_kind_to_sql, load_status_from_sql,
     load_status_to_sql, sale_status_from_sql, sale_status_to_sql,
 };
-use pharmacia_pantukan::logic;
-use pharmacia_pantukan::model::{
+use pharmacia_core::logic;
+use pharmacia_core::model::{
     BatchId, Category, CategoryKind, Drug, ELoadLine, ELoadLineId, GoodsLine, LoadBrand, LoadKind,
     LoadStatus, MarkupRate, Network, PhoneNumber, PriceCents, ProductId, ProductStatus, PromoId,
     Sale, SaleId, SaleStatus, SaleStatusKind,

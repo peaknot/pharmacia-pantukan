@@ -1,9 +1,9 @@
 use chrono::{NaiveDate, Utc};
-use pharmacia_pantukan::db::open_in_memory;
-use pharmacia_pantukan::db::operations::get::get_product;
-use pharmacia_pantukan::db::operations::list::list_products;
-use pharmacia_pantukan::db::sql_types::category_to_sql;
-use pharmacia_pantukan::model::{
+use pharmacia_core::db::open_in_memory;
+use pharmacia_core::db::operations::get::get_product;
+use pharmacia_core::db::operations::list::list_products;
+use pharmacia_core::db::sql_types::category_to_sql;
+use pharmacia_core::model::{
     Category, CategoryKind, Drug, ExpiryFilter, PriceCents, Product, ProductFilter, ProductId,
     ProductSortBy, ProductStatus, ProductWithStock, SortDir,
 };

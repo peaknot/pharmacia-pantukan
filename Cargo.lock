@@ -198,12 +198,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "pharmacia-pantukan"
+name = "pharmacia-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "rusqlite",
  "thiserror",
+]
+
+[[package]]
+name = "pharmacia-ui"
+version = "0.1.0"
+dependencies = [
+ "pharmacia-core",
 ]
 
 [[package]]
