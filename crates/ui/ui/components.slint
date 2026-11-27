@@ -1,0 +1,81 @@
+import { Theme, BadgeTone } from "theme.slint";
+
+export component StatusPill inherits Rectangle {
+    in property <string> text;
+    in property <BadgeTone> tone: BadgeTone.neutral;
+
+    background: Theme.badge-bg(root.tone);
+    border-radius: 10px;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+
+        Text {
+            text: root.text;
+            color: Theme.badge-fg(root.tone);
+            font-size: 0.75rem;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component FilterChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    background: root.active ? Theme.accent : (touch.has-hover ? Theme.surface-alt : Theme.surface);
+    border-color: root.active ? Theme.accent : Theme.border;
+    border-width: 1px;
+    border-radius: 14px;
+    animate background { duration: 150ms; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+
+        Text {
+            text: root.label;
+            color: root.active ? #FFFFFF : Theme.ink;
+            font-size: 0.8125rem;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component PrimaryButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+
+    background: touch.has-hover ? Theme.accent-hover : Theme.accent;
+    border-radius: 6px;
+    min-height: 36px;
+    preferred-width: label.preferred-width + 32px;
+    animate background { duration: 150ms; }
+
+    label := Text {
+        text: root.text;
+        color: #FFFFFF;
+        font-size: 0.875rem;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

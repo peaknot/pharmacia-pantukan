@@ -1,0 +1,141 @@
+import { Button } from "std-widgets.slint";
+import { Theme, BadgeTone } from "theme.slint";
+import { StatusPill, PrimaryButton } from "components.slint";
+import { InventoryState, InventoryActions, ModalKind, ProductRow, BatchRow, SelectedProductDetail } from "globals.slint";
+import { ProductListPane } from "product_list.slint";
+import { ProductInspectorPane } from "inspector.slint";
+import { ProductModal, ReceiveBatchModal } from "modals.slint";
+
+export { BadgeTone, ModalKind, ProductRow, BatchRow, SelectedProductDetail, InventoryState, InventoryActions }
+
+export component MainWindow inherits Window {
+    title: "Pharmacia Pantukan — Inventory";
+    min-width: 960px;
+    min-height: 620px;
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    background: Theme.bg;
+
+    VerticalLayout {
+        // Top bar
+        Rectangle {
+            height: 56px;
+            background: Theme.surface;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 12px;
+
+                Text {
+                    text: "Pharmacia Pantukan";
+                    font-size: 1.125rem;
+                    font-weight: 700;
+                    color: Theme.accent;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: "Inventory";
+                    font-size: 0.9375rem;
+                    color: Theme.ink-2;
+                    vertical-alignment: center;
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                VerticalLayout {
+                    alignment: center;
+
+                    new-product-btn := PrimaryButton {
+                        text: "+ New Product";
+                        clicked => { InventoryActions.open-create-product(); }
+                    }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+
+        // Master / detail
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            ProductListPane { horizontal-stretch: 1; }
+
+            Rectangle {
+                width: 1px;
+                background: Theme.border;
+            }
+
+            ProductInspectorPane { }
+        }
+
+        // Status bar
+        Rectangle {
+            height: 36px;
+            background: Theme.surface;
+
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 12px;
+
+                Text {
+                    text: "\{InventoryState.product-count} products shown";
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    vertical-alignment: center;
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                if InventoryState.banner-text != "" : HorizontalLayout {
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        StatusPill {
+                            text: InventoryState.banner-text;
+                            tone: InventoryState.banner-tone;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Button {
+                            text: "Dismiss";
+                            clicked => { InventoryActions.dismiss-banner(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if InventoryState.modal == ModalKind.create-product || InventoryState.modal == ModalKind.edit-product : ProductModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if InventoryState.modal == ModalKind.receive-batch : ReceiveBatchModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+}

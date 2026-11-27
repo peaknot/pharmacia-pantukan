@@ -1,0 +1,235 @@
+import { LineEdit, ComboBox, ListView, Button } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { StatusPill, FilterChip, PrimaryButton } from "components.slint";
+import { InventoryState, InventoryActions, ProductRow } from "globals.slint";
+
+component ProductRowItem inherits Rectangle {
+    in property <int> index;
+    in property <ProductRow> data;
+    callback clicked();
+
+    height: 60px;
+    background: root.index == InventoryState.selected-row ? Theme.selected
+        : (touch.has-hover ? Theme.hover : transparent);
+    animate background { duration: 150ms; }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.data.name;
+                font-size: 0.9375rem;
+                font-weight: 600;
+                color: root.data.inactive ? Theme.ink-2 : Theme.ink;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.data.subtitle;
+                font-size: 0.8125rem;
+                color: Theme.ink-2;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            width: 84px;
+            text: root.data.category-label;
+            font-size: 0.8125rem;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+        }
+
+        Text {
+            width: 52px;
+            text: root.data.on-hand;
+            font-size: 0.9375rem;
+            font-weight: 600;
+            color: Theme.ink;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        Text {
+            width: 80px;
+            text: root.data.price;
+            font-size: 0.9375rem;
+            color: Theme.ink;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        HorizontalLayout {
+            width: 156px;
+            alignment: end;
+
+            VerticalLayout {
+                alignment: center;
+
+                if root.data.expiry-text != "" : StatusPill {
+                    text: root.data.expiry-text;
+                    tone: root.data.expiry-tone;
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component HeaderCell inherits Text {
+    font-size: 0.6875rem;
+    font-weight: 700;
+    color: Theme.ink-2;
+    vertical-alignment: center;
+}
+
+export component ProductListPane inherits Rectangle {
+    background: Theme.surface;
+
+    VerticalLayout {
+        // Toolbar
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                search-input := LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "Search generic, brand, strength, or size...";
+                    text <=> InventoryState.search-query;
+                    edited(value) => { InventoryActions.search-edited(value); }
+                }
+
+                ComboBox {
+                    width: 150px;
+                    model: ["All categories", "Medicine", "Cosmetics", "Food", "Beverage", "Misc"];
+                    current-index <=> InventoryState.category-index;
+                    selected(value) => { InventoryActions.category-changed(self.current-index); }
+                }
+
+                ComboBox {
+                    width: 132px;
+                    model: ["Active", "Inactive", "All statuses"];
+                    current-index <=> InventoryState.status-index;
+                    selected(value) => { InventoryActions.status-changed(self.current-index); }
+                }
+
+                ComboBox {
+                    width: 164px;
+                    model: [
+                        "Name (A–Z)",
+                        "Name (Z–A)",
+                        "Stock (Low–High)",
+                        "Stock (High–Low)",
+                        "Expiry (Soonest)",
+                        "Price (Low–High)",
+                        "Price (High–Low)",
+                    ];
+                    current-index <=> InventoryState.sort-index;
+                    selected(value) => { InventoryActions.sort-changed(self.current-index); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                for name[i] in ["All", "Out of stock", "Expired", "Expiring ≤ 30d", "Expiring ≤ 90d"] : FilterChip {
+                    label: name;
+                    active: InventoryState.preset-index == i;
+                    clicked => {
+                        InventoryState.preset-index = i;
+                        InventoryActions.preset-changed(i);
+                    }
+                }
+            }
+        }
+
+        // Column header
+        Rectangle {
+            height: 32px;
+            background: Theme.surface-alt;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+
+                HeaderCell { horizontal-stretch: 1; text: "PRODUCT"; }
+                HeaderCell { width: 84px; text: "CATEGORY"; }
+                HeaderCell { width: 52px; text: "STOCK"; horizontal-alignment: right; }
+                HeaderCell { width: 80px; text: "PRICE"; horizontal-alignment: right; }
+                HeaderCell { width: 156px; text: "STATUS / EXPIRY"; horizontal-alignment: right; }
+            }
+        }
+
+        // Rows or empty state
+        if InventoryState.products.length > 0 : ListView {
+            vertical-stretch: 1;
+
+            for row[index] in InventoryState.products : ProductRowItem {
+                index: index;
+                data: row;
+                clicked => { InventoryActions.row-selected(index); }
+            }
+        }
+
+        if InventoryState.products.length == 0 : Rectangle {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+
+                Text {
+                    text: "No matching products";
+                    font-size: 1rem;
+                    font-weight: 600;
+                    color: Theme.ink;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "Try a different search, or clear the filters.";
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+
+                    Button {
+                        text: "Clear filters";
+                        clicked => { InventoryActions.clear-filters(); }
+                    }
+
+                    PrimaryButton {
+                        text: "+ New Product";
+                        clicked => { InventoryActions.open-create-product(); }
+                    }
+                }
+            }
+        }
+    }
+}

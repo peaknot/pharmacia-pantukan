@@ -9,3 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 pharmacia-core = { path = "../core" }
+slint.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

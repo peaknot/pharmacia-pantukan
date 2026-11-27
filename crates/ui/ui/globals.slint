@@ -1,0 +1,177 @@
+import { BadgeTone } from "theme.slint";
+
+export { BadgeTone }
+
+export enum ModalKind { none, create-product, edit-product, receive-batch }
+
+export struct ProductRow {
+    name: string,
+    subtitle: string,
+    category-label: string,
+    price: string,
+    on-hand: string,
+    expiry-text: string,
+    expiry-tone: BadgeTone,
+    inactive: bool,
+}
+
+export struct BatchRow {
+    qty-text: string,
+    unit-cost: string,
+    expiry-text: string,
+    received-text: string,
+    tag-text: string,
+    tag-tone: BadgeTone,
+    is-next-fefo: bool,
+    depleted: bool,
+}
+
+export struct SelectedProductDetail {
+    has-selection: bool,
+    name: string,
+    subtitle: string,
+    category-label: string,
+    status-label: string,
+    inactive: bool,
+    cost: string,
+    price: string,
+    on-hand: string,
+    next-expiry-text: string,
+    next-expiry-tone: BadgeTone,
+}
+
+export global InventoryState {
+    // Filters
+    in-out property <string> search-query;
+    in-out property <int> category-index: 0;
+    in-out property <int> status-index: 0;
+    in-out property <int> preset-index: 0;
+    in-out property <int> sort-index: 0;
+
+    // View models (sample data so slint-viewer previews a populated screen)
+    in property <[ProductRow]> products: [
+        {
+            name: "Paracetamol",
+            subtitle: "Biogesic · 500 mg tab · 10s",
+            category-label: "Medicine",
+            price: "₱5.00",
+            on-hand: "20",
+            expiry-text: "Exp 2026-12-01",
+            expiry-tone: BadgeTone.warn,
+            inactive: false,
+        },
+        {
+            name: "Amoxicillin",
+            subtitle: "Amoxil · 250 mg cap",
+            category-label: "Medicine",
+            price: "₱10.00",
+            on-hand: "4",
+            expiry-text: "Expired 2026-10-01",
+            expiry-tone: BadgeTone.danger,
+            inactive: false,
+        },
+        {
+            name: "SkyFlakes Crackers",
+            subtitle: "25g",
+            category-label: "Food",
+            price: "₱10.00",
+            on-hand: "15",
+            expiry-text: "Exp 2027-02-15",
+            expiry-tone: BadgeTone.good,
+            inactive: false,
+        },
+        {
+            name: "Mineral Water",
+            subtitle: "500 ml",
+            category-label: "Beverage",
+            price: "₱15.00",
+            on-hand: "0",
+            expiry-text: "Out of stock",
+            expiry-tone: BadgeTone.neutral,
+            inactive: false,
+        },
+    ];
+    in property <int> product-count: 4;
+    in-out property <int> selected-row: 0;
+    in property <SelectedProductDetail> detail: {
+        has-selection: true,
+        name: "Paracetamol",
+        subtitle: "Biogesic · 500 mg tab · 10s",
+        category-label: "Medicine",
+        status-label: "Active",
+        inactive: false,
+        cost: "₱3.50",
+        price: "₱5.00",
+        on-hand: "20",
+        next-expiry-text: "2026-12-01",
+        next-expiry-tone: BadgeTone.warn,
+    };
+    in property <[BatchRow]> batches: [
+        {
+            qty-text: "12 / 20",
+            unit-cost: "₱3.50",
+            expiry-text: "Exp 2026-12-01",
+            received-text: "Received 2026-11-10",
+            tag-text: "NEXT FEFO",
+            tag-tone: BadgeTone.good,
+            is-next-fefo: true,
+            depleted: false,
+        },
+        {
+            qty-text: "8 / 15",
+            unit-cost: "₱3.60",
+            expiry-text: "Exp 2027-06-01",
+            received-text: "Received 2026-11-18",
+            tag-text: "",
+            tag-tone: BadgeTone.neutral,
+            is-next-fefo: false,
+            depleted: false,
+        },
+        {
+            qty-text: "0 / 10",
+            unit-cost: "₱3.20",
+            expiry-text: "Exp 2026-01-15",
+            received-text: "Received 2025-12-02",
+            tag-text: "DEPLETED",
+            tag-tone: BadgeTone.muted,
+            is-next-fefo: false,
+            depleted: true,
+        },
+    ];
+
+    // Modal + controlled form fields
+    in-out property <ModalKind> modal: ModalKind.none;
+    in-out property <int> form-category-index: 0;
+    in-out property <string> form-name;
+    in-out property <string> form-brand;
+    in-out property <string> form-strength;
+    in-out property <string> form-size;
+    in-out property <string> form-cost;
+    in-out property <string> form-price;
+    in-out property <int> form-status-index: 0;
+    in-out property <string> batch-qty;
+    in-out property <string> batch-unit-cost;
+    in-out property <string> batch-expiry;
+    in property <string> form-error;
+
+    // Feedback bar
+    in property <string> banner-text;
+    in property <BadgeTone> banner-tone: BadgeTone.good;
+}
+
+export global InventoryActions {
+    callback search-edited(string);
+    callback clear-filters();
+    callback category-changed(int);
+    callback status-changed(int);
+    callback preset-changed(int);
+    callback sort-changed(int);
+    callback row-selected(int);
+    callback open-create-product();
+    callback open-edit-product();
+    callback open-receive-batch();
+    callback close-modal();
+    callback submit-product-form();
+    callback submit-batch-form();
+    callback dismiss-banner();
+}
