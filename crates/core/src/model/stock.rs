@@ -3,7 +3,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use super::money::PriceCents;
 use super::product::ProductId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BatchId(pub i64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]

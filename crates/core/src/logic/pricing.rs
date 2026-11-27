@@ -34,6 +34,28 @@ pub fn round_up_to_peso(price: PriceCents) -> PriceCents {
     checked_round_up_to_peso(price).expect("price overflow")
 }
 
+// Derives per-unit cost from total batch cost and quantity received, rounded up to the centavo.
+// Returns None when qty_received == 0.
+pub fn batch_unit_cost(total_cost: PriceCents, qty_received: u32) -> Option<PriceCents> {
+    (qty_received > 0).then(|| PriceCents::from_cents(total_cost.cents().div_ceil(qty_received)))
+}
+
+// Applies markup and rounds up to the next whole peso (₱0.00 stays ₱0.00; ₱4.52 -> ₱5.00).
+// Returns None on u32 centavo overflow.
+pub fn checked_selling_price(unit_cost: PriceCents, markup: MarkupRate) -> Option<PriceCents> {
+    checked_apply_markup(unit_cost, markup).and_then(checked_round_up_to_peso)
+}
+
+// Resolves a product's effective selling price: manual override wins if present;
+// otherwise computes whole-peso selling price from unit_cost and markup.
+pub fn resolve_selling_price(
+    unit_cost: Option<PriceCents>,
+    markup: MarkupRate,
+    price_override: Option<PriceCents>,
+) -> Option<PriceCents> {
+    price_override.or_else(|| unit_cost.and_then(|cost| checked_selling_price(cost, markup)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +125,73 @@ mod tests {
         assert_eq!(
             checked_round_up_to_peso(PriceCents::from_cents(u32::MAX - 95)),
             Some(PriceCents::from_cents(u32::MAX - 95))
+        );
+    }
+
+    #[test]
+    fn batch_unit_cost_divides_evenly_rounds_up_remainder_and_rejects_zero_qty() {
+        assert_eq!(
+            batch_unit_cost(PriceCents::try_from("350.00").unwrap(), 100),
+            Some(PriceCents::try_from("3.50").unwrap())
+        );
+        assert_eq!(
+            batch_unit_cost(PriceCents::try_from("100.00").unwrap(), 3),
+            Some(PriceCents::try_from("33.34").unwrap())
+        );
+        assert_eq!(
+            batch_unit_cost(PriceCents::try_from("0.01").unwrap(), 10),
+            Some(PriceCents::try_from("0.01").unwrap())
+        );
+        assert_eq!(
+            batch_unit_cost(PriceCents::ZERO, 10),
+            Some(PriceCents::ZERO)
+        );
+        assert_eq!(
+            batch_unit_cost(PriceCents::try_from("100.00").unwrap(), 0),
+            None
+        );
+    }
+
+    #[test]
+    fn selling_price_rounds_up_to_peso_and_respects_override() {
+        let thirty_pct = MarkupRate::try_from("30").unwrap();
+        let twenty_pct = MarkupRate::try_from("20").unwrap();
+        let fifty_pct = MarkupRate::try_from("50").unwrap();
+        let two_pct = MarkupRate::try_from("2").unwrap();
+
+        assert_eq!(
+            checked_selling_price(PriceCents::try_from("3.47").unwrap(), thirty_pct),
+            Some(PriceCents::try_from("5.00").unwrap())
+        );
+        assert_eq!(
+            checked_selling_price(PriceCents::try_from("10.00").unwrap(), twenty_pct),
+            Some(PriceCents::try_from("12.00").unwrap())
+        );
+        assert_eq!(
+            checked_selling_price(PriceCents::ZERO, fifty_pct),
+            Some(PriceCents::ZERO)
+        );
+
+        assert_eq!(
+            resolve_selling_price(
+                Some(PriceCents::try_from("3.47").unwrap()),
+                thirty_pct,
+                Some(PriceCents::try_from("4.50").unwrap())
+            ),
+            Some(PriceCents::try_from("4.50").unwrap())
+        );
+        assert_eq!(
+            resolve_selling_price(
+                None,
+                thirty_pct,
+                Some(PriceCents::try_from("15.00").unwrap())
+            ),
+            Some(PriceCents::try_from("15.00").unwrap())
+        );
+        assert_eq!(resolve_selling_price(None, thirty_pct, None), None);
+        assert_eq!(
+            resolve_selling_price(Some(PriceCents::from_cents(u32::MAX)), two_pct, None),
+            None
         );
     }
 }

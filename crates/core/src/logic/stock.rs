@@ -1,15 +1,14 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use thiserror::Error;
 
-use crate::model::{BatchDeduction, BatchId, NewStockBatch, ProductId, StockBatch};
+use crate::model::{BatchDeduction, BatchId, NewStockBatch, PriceCents, ProductId, StockBatch};
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum StockError {
     #[error("quantity must be greater than zero")]
     InvalidQty,
     #[error(
-        "insufficient stock for product {}: requested {requested}, available {available}",
-        product_id.0
+        "insufficient stock for product {product_id}: requested {requested}, available {available}"
     )]
     InsufficientStock {
         product_id: ProductId,
@@ -35,6 +34,26 @@ pub fn next_fefo_batch_id(
         .filter(|b| is_eligible(b, product_id, today))
         .min_by_key(|b| fefo_key(b))
         .map(|b| b.id)
+}
+
+pub fn derive_unit_cost(
+    batches: &[StockBatch],
+    product_id: ProductId,
+    today: NaiveDate,
+) -> Option<PriceCents> {
+    let active_max = batches
+        .iter()
+        .filter(|b| is_eligible(b, product_id, today))
+        .map(|b| b.unit_cost)
+        .max();
+
+    active_max.or_else(|| {
+        batches
+            .iter()
+            .filter(|b| b.product_id == product_id)
+            .max_by_key(|b| (b.received_at, b.id))
+            .map(|b| b.unit_cost)
+    })
 }
 
 pub fn allocate_fefo(
@@ -380,6 +399,92 @@ mod tests {
                 requested: 5,
                 available: 3,
             })
+        );
+    }
+
+    fn batch_with_cost(
+        id: i64,
+        product_id: i64,
+        qty_on_hand: u32,
+        unit_cost_cents: u32,
+        expiry: Option<NaiveDate>,
+        received_at: DateTime<Utc>,
+    ) -> StockBatch {
+        StockBatch {
+            unit_cost: PriceCents::from_cents(unit_cost_cents),
+            ..batch(id, product_id, qty_on_hand, expiry, received_at)
+        }
+    }
+
+    #[test]
+    fn derive_unit_cost_picks_highest_eligible_falls_back_to_latest_and_ignores_other_products() {
+        let today = date(2026, 11, 24);
+        let pid = ProductId(10);
+
+        // Empty slice and other-product-only slice -> None.
+        assert_eq!(derive_unit_cost(&[], pid, today), None);
+        let other_only = vec![batch_with_cost(
+            1,
+            99,
+            10,
+            500,
+            Some(date(2027, 1, 1)),
+            ts(8),
+        )];
+        assert_eq!(derive_unit_cost(&other_only, pid, today), None);
+
+        // Multiple eligible batches (dated, undated, expiring today) -> highest eligible wins.
+        let eligible_mix = vec![
+            batch_with_cost(1, 10, 5, 350, Some(date(2026, 12, 1)), ts(8)),
+            batch_with_cost(2, 10, 4, 400, Some(date(2027, 3, 1)), ts(9)),
+            batch_with_cost(3, 10, 6, 380, None, ts(10)),
+            batch_with_cost(4, 10, 2, 390, Some(today), ts(11)),
+        ];
+        assert_eq!(
+            derive_unit_cost(&eligible_mix, pid, today),
+            Some(PriceCents::from_cents(400))
+        );
+
+        // Batch expiring today counts as eligible when it is the highest remaining.
+        let expiring_today_highest = vec![
+            batch_with_cost(1, 10, 5, 350, Some(date(2026, 12, 1)), ts(8)),
+            batch_with_cost(4, 10, 2, 390, Some(today), ts(11)),
+        ];
+        assert_eq!(
+            derive_unit_cost(&expiring_today_highest, pid, today),
+            Some(PriceCents::from_cents(390))
+        );
+
+        // Higher-cost expired or depleted batches are ignored while an eligible batch exists.
+        let with_expired_and_depleted = vec![
+            batch_with_cost(1, 10, 5, 350, Some(date(2026, 12, 1)), ts(8)),
+            batch_with_cost(2, 10, 5, 700, Some(date(2026, 11, 23)), ts(9)),
+            batch_with_cost(3, 10, 0, 800, Some(date(2027, 6, 1)), ts(10)),
+            batch_with_cost(4, 99, 10, 999, Some(date(2027, 6, 1)), ts(11)),
+        ];
+        assert_eq!(
+            derive_unit_cost(&with_expired_and_depleted, pid, today),
+            Some(PriceCents::from_cents(350))
+        );
+
+        // All batches expired or depleted -> falls back to latest (received_at, id).
+        let fallback_by_time = vec![
+            batch_with_cost(1, 10, 0, 800, Some(date(2027, 6, 1)), ts(8)),
+            batch_with_cost(2, 10, 5, 700, Some(date(2026, 11, 23)), ts(10)),
+            batch_with_cost(3, 99, 5, 999, Some(date(2027, 6, 1)), ts(12)),
+        ];
+        assert_eq!(
+            derive_unit_cost(&fallback_by_time, pid, today),
+            Some(PriceCents::from_cents(700))
+        );
+
+        let fallback_tiebreak_by_id = vec![
+            batch_with_cost(5, 10, 0, 600, None, ts(9)),
+            batch_with_cost(2, 10, 0, 800, None, ts(9)),
+        ];
+        assert_eq!(
+            derive_unit_cost(&fallback_tiebreak_by_id, pid, today),
+            Some(PriceCents::from_cents(600))
         );
     }
 }
