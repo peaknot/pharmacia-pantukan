@@ -310,6 +310,7 @@ pub fn category_from_sql(
     strength: Option<String>,
 ) -> Result<Category, FromSqlError> {
     match (kind, brand_name, strength) {
+        // TODO: strength shouldn't be optional
         (CategoryKind::Medicine, brand_name, strength) => {
             validate_medicine(brand_name.as_deref(), strength.as_deref())?;
 
