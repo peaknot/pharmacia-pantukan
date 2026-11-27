@@ -1,0 +1,536 @@
+use chrono::{DateTime, Days, NaiveDate, Utc};
+use pharmacia_core::db::DbError;
+use pharmacia_core::db::operations::product::{
+    self, get_product, list_product_batches, list_products,
+};
+use pharmacia_core::logic::stock::next_fefo_batch_id;
+use pharmacia_core::model::{
+    ExpiryFilter, NewStockBatch, Product, ProductFilter, ProductId, ProductSortBy,
+    ProductWithStock, SortDir, StockBatch,
+};
+use rusqlite::Connection;
+use slint::SharedString;
+
+use crate::format::{
+    self, EXPIRING_SOON_DAYS, ProductFormValues, filter_category_from_index,
+    filter_status_from_index,
+};
+use crate::{BatchRow, ProductRow, SelectedProductDetail};
+
+const EXPIRING_EXTENDED_DAYS: u64 = 90;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InventorySnapshot {
+    pub products: Vec<ProductRow>,
+    pub selected_row: i32,
+    pub detail: SelectedProductDetail,
+    pub batches: Vec<BatchRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StockPreset {
+    All,
+    OutOfStock,
+    Expired,
+    Expiring30Days,
+    Expiring90Days,
+}
+
+impl StockPreset {
+    pub fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::OutOfStock,
+            2 => Self::Expired,
+            3 => Self::Expiring30Days,
+            4 => Self::Expiring90Days,
+            _ => Self::All,
+        }
+    }
+
+    fn stock_and_expiry(self, today: NaiveDate) -> (Option<u32>, Option<u32>, Option<ExpiryFilter>) {
+        match self {
+            Self::All => (None, None, None),
+            Self::OutOfStock => (None, Some(0), None),
+            Self::Expired => (Some(1), None, Some(ExpiryFilter::Expired { as_of: today })),
+            Self::Expiring30Days => (
+                Some(1),
+                None,
+                Some(ExpiryFilter::ExpiringBy {
+                    cutoff: add_days(today, EXPIRING_SOON_DAYS),
+                }),
+            ),
+            Self::Expiring90Days => (
+                Some(1),
+                None,
+                Some(ExpiryFilter::ExpiringBy {
+                    cutoff: add_days(today, EXPIRING_EXTENDED_DAYS),
+                }),
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortOption {
+    NameAsc,
+    NameDesc,
+    StockAsc,
+    StockDesc,
+    NextExpiryAsc,
+    PriceAsc,
+    PriceDesc,
+}
+
+impl SortOption {
+    pub fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::NameDesc,
+            2 => Self::StockAsc,
+            3 => Self::StockDesc,
+            4 => Self::NextExpiryAsc,
+            5 => Self::PriceAsc,
+            6 => Self::PriceDesc,
+            _ => Self::NameAsc,
+        }
+    }
+
+    pub fn to_core(self) -> (ProductSortBy, SortDir) {
+        match self {
+            Self::NameAsc => (ProductSortBy::Name, SortDir::Asc),
+            Self::NameDesc => (ProductSortBy::Name, SortDir::Desc),
+            Self::StockAsc => (ProductSortBy::Stock, SortDir::Asc),
+            Self::StockDesc => (ProductSortBy::Stock, SortDir::Desc),
+            Self::NextExpiryAsc => (ProductSortBy::NextExpiry, SortDir::Asc),
+            Self::PriceAsc => (ProductSortBy::Price, SortDir::Asc),
+            Self::PriceDesc => (ProductSortBy::Price, SortDir::Desc),
+        }
+    }
+}
+
+pub struct InventoryController {
+    conn: Connection,
+    query: String,
+    category_index: i32,
+    status_index: i32,
+    preset_index: i32,
+    sort_index: i32,
+    products: Vec<ProductWithStock>,
+    selected_id: Option<ProductId>,
+    batches: Vec<StockBatch>,
+    clock: fn() -> DateTime<Utc>,
+}
+
+impl InventoryController {
+    pub fn new(conn: Connection) -> Result<Self, DbError> {
+        Self::with_clock(conn, Utc::now)
+    }
+
+    pub fn with_clock(conn: Connection, clock: fn() -> DateTime<Utc>) -> Result<Self, DbError> {
+        let mut ctrl = Self {
+            conn,
+            query: String::new(),
+            category_index: 0,
+            status_index: 0,
+            preset_index: 0,
+            sort_index: 0,
+            products: Vec::new(),
+            selected_id: None,
+            batches: Vec::new(),
+            clock,
+        };
+        ctrl.refresh()?;
+        Ok(ctrl)
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn category_index(&self) -> i32 {
+        self.category_index
+    }
+
+    pub fn status_index(&self) -> i32 {
+        self.status_index
+    }
+
+    pub fn preset_index(&self) -> i32 {
+        self.preset_index
+    }
+
+    pub fn sort_index(&self) -> i32 {
+        self.sort_index
+    }
+
+    pub fn set_query(&mut self, query: String) -> Result<(), DbError> {
+        self.query = query;
+        self.refresh()
+    }
+
+    pub fn set_category_index(&mut self, index: i32) -> Result<(), DbError> {
+        self.category_index = index;
+        self.refresh()
+    }
+
+    pub fn set_status_index(&mut self, index: i32) -> Result<(), DbError> {
+        self.status_index = index;
+        self.refresh()
+    }
+
+    pub fn set_preset_index(&mut self, index: i32) -> Result<(), DbError> {
+        self.preset_index = index;
+        self.refresh()
+    }
+
+    pub fn set_sort_index(&mut self, index: i32) -> Result<(), DbError> {
+        self.sort_index = index;
+        self.refresh()
+    }
+
+    pub fn clear_filters(&mut self) -> Result<(), DbError> {
+        self.query.clear();
+        self.category_index = 0;
+        self.status_index = 0;
+        self.preset_index = 0;
+        self.refresh()
+    }
+
+    pub fn select_row(&mut self, row: usize) -> Result<(), DbError> {
+        let Some(item) = self.products.get(row) else {
+            return Ok(());
+        };
+        self.selected_id = Some(item.product.id);
+        self.batches = list_product_batches(&self.conn, item.product.id)?;
+        Ok(())
+    }
+
+    pub fn edit_form_for_selected(&self) -> Option<ProductFormValues> {
+        self.selected_item()
+            .map(|item| ProductFormValues::from_product(&item.product))
+    }
+
+    pub fn default_batch_cost_for_selected(&self) -> Option<SharedString> {
+        self.selected_item()
+            .map(|item| format::format_price_editable(item.product.cost))
+    }
+
+    pub fn create_product(&mut self, form: &ProductFormValues) -> Result<Product, String> {
+        let new_product = format::parse_product_form(form)?;
+        let created =
+            product::create_product(&mut self.conn, new_product).map_err(|e| e.to_string())?;
+        self.selected_id = Some(created.id);
+        self.refresh().map_err(|e| e.to_string())?;
+        Ok(created)
+    }
+
+    pub fn update_selected_product(
+        &mut self,
+        form: &ProductFormValues,
+    ) -> Result<Product, String> {
+        let id = self
+            .selected_id
+            .ok_or_else(|| "Select a product first.".to_owned())?;
+        let valid = format::parse_product_form(form)?;
+        let updated = product::update_product(
+            &mut self.conn,
+            Product {
+                id,
+                name: valid.name,
+                size: valid.size,
+                cost: valid.cost,
+                price: valid.price,
+                category: valid.category,
+                status: valid.status,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        self.refresh().map_err(|e| e.to_string())?;
+        Ok(updated)
+    }
+
+    pub fn receive_batch_for_selected(
+        &mut self,
+        qty_raw: &str,
+        cost_raw: &str,
+        expiry_raw: &str,
+    ) -> Result<StockBatch, String> {
+        let product_id = self
+            .selected_id
+            .ok_or_else(|| "Select a product first.".to_owned())?;
+        let (qty_received, unit_cost, expiry) = format::parse_batch_form(qty_raw, cost_raw, expiry_raw)?;
+        let batch = product::receive_stock_batch(
+            &mut self.conn,
+            NewStockBatch {
+                product_id,
+                qty_received,
+                unit_cost,
+                expiry,
+                received_at: (self.clock)(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        self.refresh().map_err(|e| e.to_string())?;
+        Ok(batch)
+    }
+
+    pub fn snapshot(&self) -> InventorySnapshot {
+        let today = (self.clock)().date_naive();
+        let products = self
+            .products
+            .iter()
+            .map(|item| format::to_product_row(item, today))
+            .collect();
+        let selected_idx = self.selected_index();
+        let selected_row = selected_idx
+            .and_then(|idx| i32::try_from(idx).ok())
+            .unwrap_or(-1);
+        let selected_item = selected_idx.and_then(|idx| self.products.get(idx));
+        let detail = format::to_selected_detail(selected_item, today);
+        let next_fefo = self
+            .selected_id
+            .and_then(|id| next_fefo_batch_id(&self.batches, id, today));
+        let batches = format::to_batch_rows(&self.batches, next_fefo, today);
+
+        InventorySnapshot {
+            products,
+            selected_row,
+            detail,
+            batches,
+        }
+    }
+
+    fn refresh(&mut self) -> Result<(), DbError> {
+        let today = (self.clock)().date_naive();
+        let (min_stock, max_stock, expiry) =
+            StockPreset::from_index(self.preset_index).stock_and_expiry(today);
+        let (sort_by, sort_dir) = SortOption::from_index(self.sort_index).to_core();
+        let query = self.query.trim();
+
+        let filter = ProductFilter {
+            query: (!query.is_empty()).then(|| query.to_owned()),
+            category: filter_category_from_index(self.category_index),
+            status: filter_status_from_index(self.status_index),
+            min_price: None,
+            max_price: None,
+            min_stock,
+            max_stock,
+            expiry,
+            sort_by,
+            sort_dir,
+        };
+
+        self.products = list_products(&self.conn, &filter)?;
+
+        let keep_selected = self
+            .selected_id
+            .is_some_and(|id| self.products.iter().any(|item| item.product.id == id));
+        if !keep_selected {
+            self.selected_id = self.products.first().map(|item| item.product.id);
+        }
+
+        self.batches = match self.selected_id {
+            Some(id) => {
+                // Ensure deleted/absent IDs clear safely even if a caller queries directly.
+                if get_product(&self.conn, id)?.is_some() {
+                    list_product_batches(&self.conn, id)?
+                } else {
+                    Vec::new()
+                }
+            }
+            None => Vec::new(),
+        };
+        Ok(())
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        let id = self.selected_id?;
+        self.products.iter().position(|item| item.product.id == id)
+    }
+
+    fn selected_item(&self) -> Option<&ProductWithStock> {
+        self.selected_index().and_then(|idx| self.products.get(idx))
+    }
+}
+
+fn add_days(date: NaiveDate, days: u64) -> NaiveDate {
+    date.checked_add_days(Days::new(days))
+        .unwrap_or(NaiveDate::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+    use pharmacia_core::db::open_in_memory;
+    use pharmacia_core::db::operations::product::{create_product, receive_stock_batch};
+    use pharmacia_core::model::{Category, Drug, NewProduct, NewStockBatch, PriceCents, ProductStatus};
+
+    use super::*;
+    use crate::demo::seed_demo_if_empty;
+
+    fn fixed_now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 27, 9, 0, 0).unwrap()
+    }
+
+    fn cents(s: &str) -> PriceCents {
+        PriceCents::try_from(s).unwrap()
+    }
+
+    #[test]
+    fn presets_and_filters_match_out_of_stock_expired_and_expiring_windows() {
+        let mut conn = open_in_memory().unwrap();
+        assert!(seed_demo_if_empty(&mut conn, fixed_now()).unwrap());
+
+        let mut ctrl = InventoryController::with_clock(conn, fixed_now).unwrap();
+        let all_active = ctrl.snapshot();
+        assert!(all_active.products.len() >= 5);
+        assert_eq!(all_active.selected_row, 0);
+
+        // Out of stock preset (index 1)
+        ctrl.set_preset_index(1).unwrap();
+        let oos = ctrl.snapshot();
+        assert!(!oos.products.is_empty());
+        assert!(oos.products.iter().all(|r| r.on_hand == "0"));
+
+        // Expired preset (index 2)
+        ctrl.set_preset_index(2).unwrap();
+        let expired = ctrl.snapshot();
+        assert!(!expired.products.is_empty());
+        assert!(expired.products.iter().all(|r| r.expiry_text.starts_with("Expired ")));
+
+        // Expiring <= 30d (index 3) vs <= 90d (index 4)
+        ctrl.set_preset_index(3).unwrap();
+        let exp_30_count = ctrl.snapshot().products.len();
+        ctrl.set_preset_index(4).unwrap();
+        let exp_90_count = ctrl.snapshot().products.len();
+        assert!(exp_30_count >= 1);
+        assert!(exp_90_count > exp_30_count);
+
+        // Clear filters restores active list and resets filter indices
+        ctrl.clear_filters().unwrap();
+        assert_eq!(ctrl.preset_index(), 0);
+        assert_eq!(ctrl.category_index(), 0);
+        assert_eq!(ctrl.status_index(), 0);
+        assert_eq!(ctrl.query(), "");
+        assert_eq!(ctrl.snapshot().products.len(), all_active.products.len());
+    }
+
+    #[test]
+    fn selection_persists_when_visible_and_falls_back_when_filtered_out() {
+        let mut conn = open_in_memory().unwrap();
+        create_product(
+            &mut conn,
+            NewProduct {
+                name: "Biogesic".into(),
+                size: None,
+                cost: cents("3.50"),
+                price: cents("5.00"),
+                category: Category::Medicine(Drug {
+                    brand_name: Some("Biogesic".into()),
+                    strength: Some("500 mg".into()),
+                }),
+                status: ProductStatus::Active,
+            },
+        )
+        .unwrap();
+        create_product(
+            &mut conn,
+            NewProduct {
+                name: "SkyFlakes".into(),
+                size: Some("25g".into()),
+                cost: cents("7.00"),
+                price: cents("10.00"),
+                category: Category::Food,
+                status: ProductStatus::Active,
+            },
+        )
+        .unwrap();
+
+        let mut ctrl = InventoryController::with_clock(conn, fixed_now).unwrap();
+        ctrl.select_row(1).unwrap();
+        assert_eq!(ctrl.snapshot().detail.name, "SkyFlakes");
+
+        // Re-sorting keeps SkyFlakes selected even if its row index moves to 0.
+        ctrl.set_sort_index(1).unwrap(); // NameDesc
+        let resorted = ctrl.snapshot();
+        assert_eq!(resorted.selected_row, 0);
+        assert_eq!(resorted.detail.name, "SkyFlakes");
+
+        // Filtering to Medicine hides SkyFlakes and falls back to Biogesic.
+        ctrl.set_category_index(1).unwrap();
+        let filtered = ctrl.snapshot();
+        assert_eq!(filtered.selected_row, 0);
+        assert_eq!(filtered.detail.name, "Biogesic");
+
+        // Query matching nothing yields no selection (-1).
+        ctrl.set_query("no-such-item".into()).unwrap();
+        let empty = ctrl.snapshot();
+        assert_eq!(empty.selected_row, -1);
+        assert!(!empty.detail.has_selection);
+    }
+
+    #[test]
+    fn create_update_and_receive_batch_refresh_snapshot_and_next_fefo() {
+        let mut conn = open_in_memory().unwrap();
+        let p = create_product(
+            &mut conn,
+            NewProduct {
+                name: "Seeded Item".into(),
+                size: None,
+                cost: cents("1.00"),
+                price: cents("2.00"),
+                category: Category::Misc,
+                status: ProductStatus::Active,
+            },
+        )
+        .unwrap();
+        receive_stock_batch(
+            &mut conn,
+            NewStockBatch {
+                product_id: p.id,
+                qty_received: 5,
+                unit_cost: cents("1.00"),
+                expiry: None,
+                received_at: fixed_now(),
+            },
+        )
+        .unwrap();
+
+        let mut ctrl = InventoryController::with_clock(conn, fixed_now).unwrap();
+
+        let created = ctrl
+            .create_product(&ProductFormValues {
+                category_index: 0,
+                name: " Cetirizine ".into(),
+                brand: "Alnix".into(),
+                strength: "10 mg".into(),
+                size: "10s".into(),
+                cost: "8.00".into(),
+                price: "12.00".into(),
+                status_index: 0,
+            })
+            .unwrap();
+        assert_eq!(ctrl.snapshot().detail.name, "Cetirizine");
+        assert_eq!(ctrl.default_batch_cost_for_selected().as_deref(), Some("8.00"));
+
+        // Receive an undated batch, then a dated batch; dated batch must become NEXT FEFO.
+        ctrl.receive_batch_for_selected("10", "8.00", "").unwrap();
+        ctrl.receive_batch_for_selected("6", "8.25", "2027-03-01")
+            .unwrap();
+
+        let snap = ctrl.snapshot();
+        assert_eq!(snap.detail.on_hand, "16");
+        assert_eq!(snap.batches.len(), 2);
+        assert_eq!(snap.batches[0].tag_text, "NEXT FEFO");
+        assert!(snap.batches[0].is_next_fefo);
+        assert_eq!(snap.batches[0].expiry_text, "Exp 2027-03-01");
+
+        // Edit selected Medicine -> Food clears medicine fields cleanly.
+        let mut edit_form = ctrl.edit_form_for_selected().unwrap();
+        edit_form.category_index = 2;
+        edit_form.name = "Cetirizine Snack".into();
+        let updated = ctrl.update_selected_product(&edit_form).unwrap();
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.category, Category::Food);
+        assert_eq!(ctrl.snapshot().detail.category_label, "Food");
+    }
+}
