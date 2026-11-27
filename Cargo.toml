@@ -13,6 +13,8 @@ edition = "2024"
 chrono = "0.4.45"
 thiserror = "2.0.21"
 rusqlite = { version = "0.43", features = ["bundled", "chrono"] }
+slint = "1.19"
+slint-build = "1.19"
 
 [profile.dev]
 opt-level = 1
