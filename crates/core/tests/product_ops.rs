@@ -194,7 +194,7 @@ fn receive_stock_batch_updates_product_stock_and_orders_batches_fefo_then_deplet
         NewStockBatch {
             product_id: med.id,
             qty_received: 5,
-            unit_cost: cents("6.50"),
+            total_cost: cents("32.50"),
             expiry: None,
             received_at: ts(7),
         },
@@ -206,7 +206,7 @@ fn receive_stock_batch_updates_product_stock_and_orders_batches_fefo_then_deplet
         NewStockBatch {
             product_id: med.id,
             qty_received: 4,
-            unit_cost: cents("7.00"),
+            total_cost: cents("28.00"),
             expiry: Some(date(2027, 2, 1)),
             received_at: ts_ms(8, 250),
         },
@@ -218,7 +218,7 @@ fn receive_stock_batch_updates_product_stock_and_orders_batches_fefo_then_deplet
         NewStockBatch {
             product_id: med.id,
             qty_received: 3,
-            unit_cost: cents("7.00"),
+            total_cost: cents("21.00"),
             expiry: Some(date(2027, 2, 1)),
             received_at: ts_ms(8, 50),
         },
@@ -230,7 +230,7 @@ fn receive_stock_batch_updates_product_stock_and_orders_batches_fefo_then_deplet
         NewStockBatch {
             product_id: med.id,
             qty_received: 2,
-            unit_cost: cents("6.80"),
+            total_cost: cents("13.60"),
             expiry: Some(date(2026, 12, 15)),
             received_at: ts(10),
         },
@@ -278,13 +278,61 @@ fn receive_stock_batch_updates_product_stock_and_orders_batches_fefo_then_deplet
         NewStockBatch {
             product_id: inactive.id,
             qty_received: 6,
-            unit_cost: cents("10.00"),
+            total_cost: cents("60.00"),
             expiry: None,
             received_at: ts(12),
         },
     )
     .unwrap();
     assert_eq!(inactive_batch.qty_on_hand, 6);
+}
+
+#[test]
+fn receive_stock_batch_stores_total_cost_and_ceiling_unit_cost() {
+    let mut conn = open_in_memory().unwrap();
+    let prod = create_product(
+        &mut conn,
+        NewProduct {
+            name: "Amoxicillin".into(),
+            size: None,
+            cost: cents("33.34"),
+            price: cents("45.00"),
+            category: Category::Misc,
+            status: ProductStatus::Active,
+        },
+    )
+    .unwrap();
+
+    let uneven = receive_stock_batch(
+        &mut conn,
+        NewStockBatch {
+            product_id: prod.id,
+            qty_received: 3,
+            total_cost: cents("100.00"),
+            expiry: None,
+            received_at: ts(8),
+        },
+    )
+    .unwrap();
+    assert_eq!(uneven.total_cost, cents("100.00"));
+    assert_eq!(uneven.unit_cost, cents("33.34"));
+
+    let zero_cost = receive_stock_batch(
+        &mut conn,
+        NewStockBatch {
+            product_id: prod.id,
+            qty_received: 10,
+            total_cost: PriceCents::ZERO,
+            expiry: None,
+            received_at: ts(9),
+        },
+    )
+    .unwrap();
+    assert_eq!(zero_cost.total_cost, PriceCents::ZERO);
+    assert_eq!(zero_cost.unit_cost, PriceCents::ZERO);
+
+    let persisted = list_product_batches(&conn, prod.id).unwrap();
+    assert_eq!(persisted, vec![uneven, zero_cost]);
 }
 
 #[test]
@@ -374,7 +422,7 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
         NewStockBatch {
             product_id: missing_id,
             qty_received: 0,
-            unit_cost: cents("1.00"),
+            total_cost: cents("1.00"),
             expiry: None,
             received_at: ts(8),
         },
@@ -387,7 +435,7 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
         NewStockBatch {
             product_id: missing_id,
             qty_received: 5,
-            unit_cost: cents("1.00"),
+            total_cost: cents("5.00"),
             expiry: None,
             received_at: ts(8),
         },

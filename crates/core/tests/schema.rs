@@ -413,28 +413,58 @@ fn goods_checks() {
     // qty_on_hand > qty_received
     assert!(
         conn.execute(
-            "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
-             VALUES (?1, 10, 11, 350, '2027-01-01', ?2)",
+            "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+             VALUES (?1, 10, 11, 3500, 350, '2027-01-01', ?2)",
             params![pid, Utc::now()],
         )
         .is_err()
     );
 
-    // Negative batch unit cost
+    // Negative batch total cost
     assert!(
         conn.execute(
-            "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
-             VALUES (?1, 10, 10, -1, '2027-01-01', ?2)",
+            "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+             VALUES (?1, 10, 10, -1, 0, '2027-01-01', ?2)",
             params![pid, Utc::now()],
         )
         .is_err()
+    );
+
+    // Mismatched unit_cost_cents (not ceiling division) -> rejected
+    for bad_unit in [3333, 3335] {
+        assert!(
+            conn.execute(
+                "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+                 VALUES (?1, 3, 3, 10000, ?2, '2027-01-01', ?3)",
+                params![pid, bad_unit, Utc::now()],
+            )
+            .is_err()
+        );
+    }
+
+    // Ceiling unit_cost_cents and zero-cost batch -> accepted
+    assert!(
+        conn.execute(
+            "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+             VALUES (?1, 3, 3, 10000, 3334, '2027-01-01', ?2)",
+            params![pid, Utc::now()],
+        )
+        .is_ok()
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+             VALUES (?1, 10, 10, 0, 0, '2027-01-01', ?2)",
+            params![pid, Utc::now()],
+        )
+        .is_ok()
     );
 
     // Bad expiry date
     assert!(
         conn.execute(
-            "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
-             VALUES (?1, 10, 10, 350, '2027-02-30', ?2)",
+            "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+             VALUES (?1, 10, 10, 3500, 350, '2027-02-30', ?2)",
             params![pid, Utc::now()],
         )
         .is_err()
@@ -635,22 +665,22 @@ fn views() {
     // product_stock view: sold-out earlier batch + two batches with stock (5 + 3)
     let pid = insert_product(&conn, "Biogesic", CategoryKind::Medicine, 350, 500);
     conn.execute(
-        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
-         VALUES (?1, 10, 0, 320, '2026-12-01', ?2)",
+        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+         VALUES (?1, 10, 0, 3200, 320, '2026-12-01', ?2)",
         params![pid, now],
     )
     .unwrap();
 
     conn.execute(
-        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
-         VALUES (?1, 5, 5, 350, '2027-06-01', ?2)",
+        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+         VALUES (?1, 5, 5, 1750, 350, '2027-06-01', ?2)",
         params![pid, now],
     )
     .unwrap();
 
     conn.execute(
-        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
-         VALUES (?1, 3, 3, 340, '2027-03-01', ?2)",
+        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+         VALUES (?1, 3, 3, 1020, 340, '2027-03-01', ?2)",
         params![pid, now],
     )
     .unwrap();

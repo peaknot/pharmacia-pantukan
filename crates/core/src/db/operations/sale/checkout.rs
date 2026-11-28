@@ -59,7 +59,7 @@ fn load_in_stock_batches(
     product_id: ProductId,
 ) -> Result<Vec<StockBatch>, rusqlite::Error> {
     let mut stmt = tx.prepare(
-        "SELECT id, product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at
+        "SELECT id, product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at
          FROM stock_batch
          WHERE product_id = ?1 AND qty_on_hand > 0",
     )?;

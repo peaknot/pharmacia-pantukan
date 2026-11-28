@@ -1008,10 +1008,19 @@ fn seed_batch(
     expiry: Option<NaiveDate>,
     received_at: DateTime<Utc>,
 ) -> BatchId {
+    let total_cost = unit_cost * qty_received;
     conn.execute(
-        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![product_id, qty_received, qty_on_hand, unit_cost, expiry, received_at],
+        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            product_id,
+            qty_received,
+            qty_on_hand,
+            total_cost,
+            unit_cost,
+            expiry,
+            received_at
+        ],
     )
     .unwrap();
     BatchId(conn.last_insert_rowid())

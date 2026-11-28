@@ -17,11 +17,10 @@ pub enum StockError {
     },
 }
 
-pub fn validate_new_batch(batch: NewStockBatch) -> Result<NewStockBatch, StockError> {
-    if batch.qty_received == 0 {
-        return Err(StockError::InvalidQty);
-    }
-    Ok(batch)
+pub fn validate_new_batch(batch: NewStockBatch) -> Result<(NewStockBatch, PriceCents), StockError> {
+    let unit_cost = crate::logic::pricing::batch_unit_cost(batch.total_cost, batch.qty_received)
+        .ok_or(StockError::InvalidQty)?;
+    Ok((batch, unit_cost))
 }
 
 pub fn next_fefo_batch_id(
@@ -142,7 +141,7 @@ mod tests {
         let zero = NewStockBatch {
             product_id: ProductId(10),
             qty_received: 0,
-            unit_cost: PriceCents::from_cents(100),
+            total_cost: PriceCents::from_cents(100),
             expiry: Some(date(2026, 12, 1)),
             received_at: ts(8),
         };
@@ -152,12 +151,27 @@ mod tests {
             let valid = NewStockBatch {
                 product_id: ProductId(10),
                 qty_received: 5,
-                unit_cost: PriceCents::from_cents(250),
+                total_cost: PriceCents::from_cents(1250),
                 expiry,
                 received_at: ts(9),
             };
-            assert_eq!(validate_new_batch(valid.clone()), Ok(valid));
+            assert_eq!(
+                validate_new_batch(valid.clone()),
+                Ok((valid, PriceCents::from_cents(250)))
+            );
         }
+
+        let uneven = NewStockBatch {
+            product_id: ProductId(10),
+            qty_received: 3,
+            total_cost: PriceCents::from_cents(1000),
+            expiry: None,
+            received_at: ts(10),
+        };
+        assert_eq!(
+            validate_new_batch(uneven.clone()),
+            Ok((uneven, PriceCents::from_cents(334)))
+        );
     }
 
     #[test]
@@ -225,12 +239,15 @@ mod tests {
         expiry: Option<NaiveDate>,
         received_at: DateTime<Utc>,
     ) -> StockBatch {
+        let qty_received = qty_on_hand.max(1);
+        let unit_cost = PriceCents::from_cents(100);
         StockBatch {
             id: BatchId(id),
             product_id: ProductId(product_id),
-            qty_received: qty_on_hand.max(1),
+            qty_received,
             qty_on_hand,
-            unit_cost: PriceCents::from_cents(100),
+            total_cost: unit_cost * qty_received,
+            unit_cost,
             expiry,
             received_at,
         }
@@ -410,9 +427,12 @@ mod tests {
         expiry: Option<NaiveDate>,
         received_at: DateTime<Utc>,
     ) -> StockBatch {
+        let base = batch(id, product_id, qty_on_hand, expiry, received_at);
+        let unit_cost = PriceCents::from_cents(unit_cost_cents);
         StockBatch {
-            unit_cost: PriceCents::from_cents(unit_cost_cents),
-            ..batch(id, product_id, qty_on_hand, expiry, received_at)
+            total_cost: unit_cost * base.qty_received,
+            unit_cost,
+            ..base
         }
     }
 

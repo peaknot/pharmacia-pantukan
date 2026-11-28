@@ -122,9 +122,10 @@ pub(super) fn map_stock_batch_row(row: &Row<'_>) -> rusqlite::Result<StockBatch>
         product_id: row.get(1)?,
         qty_received: row.get(2)?,
         qty_on_hand: row.get(3)?,
-        unit_cost: row.get(4)?,
-        expiry: row.get(5)?,
-        received_at: row.get(6)?,
+        total_cost: row.get(4)?,
+        unit_cost: row.get(5)?,
+        expiry: row.get(6)?,
+        received_at: row.get(7)?,
     })
 }
 

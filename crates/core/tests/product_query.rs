@@ -44,10 +44,19 @@ fn insert_batch(
     unit_cost: PriceCents,
     expiry: Option<NaiveDate>,
 ) {
+    let total_cost = unit_cost * u32::try_from(qty_received).unwrap();
     conn.execute(
-        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![product_id, qty_received, qty_on_hand, unit_cost, expiry, Utc::now()],
+        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            product_id,
+            qty_received,
+            qty_on_hand,
+            total_cost,
+            unit_cost,
+            expiry,
+            Utc::now()
+        ],
     )
     .unwrap();
 }

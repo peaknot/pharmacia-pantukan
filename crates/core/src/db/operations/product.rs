@@ -107,7 +107,7 @@ pub fn receive_stock_batch(
     conn: &mut Connection,
     new_batch: NewStockBatch,
 ) -> Result<StockBatch, ProductOpError> {
-    let valid = logic::stock::validate_new_batch(new_batch)?;
+    let (valid, unit_cost) = logic::stock::validate_new_batch(new_batch)?;
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let exists = tx
@@ -124,13 +124,14 @@ pub fn receive_stock_batch(
 
     let qty_on_hand = valid.qty_received;
     tx.execute(
-        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             valid.product_id,
             valid.qty_received,
             qty_on_hand,
-            valid.unit_cost,
+            valid.total_cost,
+            unit_cost,
             valid.expiry,
             valid.received_at,
         ],
@@ -144,7 +145,8 @@ pub fn receive_stock_batch(
         product_id: valid.product_id,
         qty_received: valid.qty_received,
         qty_on_hand,
-        unit_cost: valid.unit_cost,
+        total_cost: valid.total_cost,
+        unit_cost,
         expiry: valid.expiry,
         received_at: valid.received_at,
     })
@@ -155,7 +157,7 @@ pub fn list_product_batches(
     product_id: ProductId,
 ) -> Result<Vec<StockBatch>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT id, product_id, qty_received, qty_on_hand, unit_cost_cents, expiry_date, received_at
+        "SELECT id, product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at
          FROM stock_batch
          WHERE product_id = ?1",
     )?;
