@@ -10,7 +10,7 @@ pub struct BatchId(pub i64);
 pub struct NewStockBatch {
     pub product_id: ProductId,
     pub qty_received: u32,
-    pub unit_cost: PriceCents,
+    pub total_cost: PriceCents,
     pub expiry: Option<NaiveDate>,
     pub received_at: DateTime<Utc>,
 }
@@ -21,6 +21,7 @@ pub struct StockBatch {
     pub product_id: ProductId,
     pub qty_received: u32,
     pub qty_on_hand: u32,
+    pub total_cost: PriceCents,
     pub unit_cost: PriceCents,
     pub expiry: Option<NaiveDate>,
     pub received_at: DateTime<Utc>,
