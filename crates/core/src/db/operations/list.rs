@@ -1,14 +1,36 @@
+use std::cmp::Reverse;
+
+use chrono::NaiveDate;
 use rusqlite::{Connection, ToSql};
 
 use crate::db::DbError;
 use crate::db::operations::{
-    BASE_SELECT, like_contains_patterns, map_product_row, order_by_clause, push_param,
+    BASE_SELECT, build_product_with_stock, like_contains_patterns, load_batches_for_products,
+    map_product_base_row, order_by_clause, push_param,
 };
-use crate::model::{ExpiryFilter, ProductFilter, ProductWithStock};
+use crate::model::{
+    ExpiryFilter, ProductFilter, ProductId, ProductSortBy, ProductWithStock, SortDir,
+};
 
 pub fn list_products(
     conn: &Connection,
     filter: &ProductFilter,
+    today: NaiveDate,
+) -> Result<Vec<ProductWithStock>, DbError> {
+    if conn.is_autocommit() {
+        let tx = conn.unchecked_transaction()?;
+        let items = load_products(&tx, filter, today)?;
+        tx.commit()?;
+        Ok(items)
+    } else {
+        load_products(conn, filter, today)
+    }
+}
+
+fn load_products(
+    conn: &Connection,
+    filter: &ProductFilter,
+    today: NaiveDate,
 ) -> Result<Vec<ProductWithStock>, DbError> {
     let mut sql = String::from(BASE_SELECT);
     let mut clauses: Vec<String> = Vec::new();
@@ -29,9 +51,53 @@ pub fn list_products(
 
     let mut stmt = conn.prepare(&sql)?;
     let param_refs: Vec<&dyn ToSql> = params.iter().map(Box::as_ref).collect();
-    let rows = stmt.query_map(param_refs.as_slice(), map_product_row)?;
-    let products = rows.collect::<Result<Vec<_>, _>>()?;
+    let base_rows = stmt
+        .query_map(param_refs.as_slice(), map_product_base_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let ids: Vec<ProductId> = base_rows
+        .iter()
+        .map(|base_row| base_row.product.id)
+        .collect();
+
+    let batches_by_product = load_batches_for_products(conn, &ids)?;
+
+    let mut products: Vec<ProductWithStock> = base_rows
+        .into_iter()
+        .map(|base| {
+            let batches = batches_by_product
+                .get(&base.product.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            build_product_with_stock(base, batches, today)
+        })
+        .filter(|item| matches_price_bounds(item, filter))
+        .collect();
+
+    if filter.sort_by == ProductSortBy::Price {
+        match filter.sort_dir {
+            SortDir::Asc => products.sort_by_key(|item| (item.price.is_none(), item.price)),
+            SortDir::Desc => {
+                products.sort_by_key(|item| (item.price.is_none(), Reverse(item.price)));
+            }
+        }
+    }
+
     Ok(products)
+}
+
+fn matches_price_bounds(item: &ProductWithStock, filter: &ProductFilter) -> bool {
+    if let Some(min_price) = filter.min_price
+        && item.price.is_none_or(|p| p < min_price)
+    {
+        return false;
+    }
+    if let Some(max_price) = filter.max_price
+        && item.price.is_none_or(|p| p > max_price)
+    {
+        return false;
+    }
+    true
 }
 
 fn resolve_filters(
@@ -47,16 +113,6 @@ fn resolve_filters(
     if let Some(status) = filter.status {
         let i = push_param(params, status);
         clauses.push(format!("p.status = ?{i}"));
-    }
-
-    if let Some(min_price) = filter.min_price {
-        let i = push_param(params, min_price);
-        clauses.push(format!("p.price_cents >= ?{i}"));
-    }
-
-    if let Some(max_price) = filter.max_price {
-        let i = push_param(params, max_price);
-        clauses.push(format!("p.price_cents <= ?{i}"));
     }
 
     if let Some(min_stock) = filter.min_stock {
