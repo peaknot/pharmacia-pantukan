@@ -2,7 +2,7 @@ use std::fmt;
 
 use chrono::NaiveDate;
 
-use super::money::PriceCents;
+use super::money::{MarkupRate, PriceCents};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProductId(pub i64);
@@ -47,8 +47,8 @@ pub struct NewProduct {
     // Generic name for `Category::Medicine`; product name for all other categories.
     pub name: String,
     pub size: Option<String>,
-    pub cost: PriceCents,
-    pub price: PriceCents,
+    pub markup: MarkupRate,
+    pub price_override: Option<PriceCents>,
     pub category: Category,
     pub status: ProductStatus,
 }
@@ -59,8 +59,8 @@ pub struct Product {
     // Generic name for `Category::Medicine`; product name for all other categories.
     pub name: String,
     pub size: Option<String>,
-    pub cost: PriceCents,
-    pub price: PriceCents,
+    pub markup: MarkupRate,
+    pub price_override: Option<PriceCents>,
     pub category: Category,
     pub status: ProductStatus,
 }
@@ -68,6 +68,8 @@ pub struct Product {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProductWithStock {
     pub product: Product,
+    pub unit_cost: Option<PriceCents>,
+    pub price: Option<PriceCents>,
     pub on_hand: u32,
     pub next_expiry: Option<NaiveDate>,
 }
