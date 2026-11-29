@@ -1,15 +1,15 @@
 ------------------------------------------------------------ goods
 CREATE TABLE product (
-    id          INTEGER PRIMARY KEY,
-    name        TEXT    NOT NULL CHECK (length(trim(name)) > 0),
-    category    TEXT    NOT NULL
-                CHECK (category IN ('medicine','cosmetics','food','beverage','misc')),
-    brand_name  TEXT    CHECK (brand_name IS NULL OR length(trim(brand_name)) > 0),
-    strength    TEXT    CHECK (strength IS NULL OR length(trim(strength)) > 0),
-    size        TEXT,
-    cost_cents  INTEGER NOT NULL CHECK (cost_cents >= 0),
-    price_cents INTEGER NOT NULL CHECK (price_cents >= 0),
-    status      TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive')),
+    id                   INTEGER PRIMARY KEY,
+    name                 TEXT    NOT NULL CHECK (length(trim(name)) > 0),
+    category             TEXT    NOT NULL
+                         CHECK (category IN ('medicine','cosmetics','food','beverage','misc')),
+    brand_name           TEXT    CHECK (brand_name IS NULL OR length(trim(brand_name)) > 0),
+    strength             TEXT    CHECK (strength IS NULL OR length(trim(strength)) > 0),
+    size                 TEXT,
+    markup_bp            INTEGER NOT NULL CHECK (markup_bp BETWEEN 0 AND 100000),
+    price_override_cents INTEGER CHECK (price_override_cents IS NULL OR price_override_cents >= 0),
+    status               TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive')),
     CHECK (category = 'medicine' OR (brand_name IS NULL AND strength IS NULL))
 ) STRICT;
 CREATE INDEX product_name ON product(name);
