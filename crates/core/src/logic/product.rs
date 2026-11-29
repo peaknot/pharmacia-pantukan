@@ -26,8 +26,8 @@ pub fn validate_product(product: Product) -> Result<Product, ProductError> {
     let valid = validate_new_product(NewProduct {
         name: product.name,
         size: product.size,
-        cost: product.cost,
-        price: product.price,
+        markup: product.markup,
+        price_override: product.price_override,
         category: product.category,
         status: product.status,
     })?;
@@ -36,8 +36,8 @@ pub fn validate_product(product: Product) -> Result<Product, ProductError> {
         id: product.id,
         name: valid.name,
         size: valid.size,
-        cost: valid.cost,
-        price: valid.price,
+        markup: valid.markup,
+        price_override: valid.price_override,
         category: valid.category,
         status: valid.status,
     })
@@ -82,7 +82,7 @@ pub fn category_kind(category: &Category) -> CategoryKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Drug, PriceCents, ProductId, ProductStatus};
+    use crate::model::{Drug, MarkupRate, PriceCents, ProductId, ProductStatus};
 
     fn medicine(brand: Option<&str>, strength: Option<&str>) -> Category {
         Category::Medicine(Drug {
@@ -95,8 +95,8 @@ mod tests {
         NewProduct {
             name: name.into(),
             size: size.map(Into::into),
-            cost: PriceCents::from_cents(500),
-            price: PriceCents::from_cents(300),
+            markup: MarkupRate::try_from("30").unwrap(),
+            price_override: Some(PriceCents::from_cents(300)),
             category,
             status: ProductStatus::Active,
         }
@@ -114,8 +114,8 @@ mod tests {
         assert_eq!(got.name, "Paracetamol");
         assert_eq!(got.size.as_deref(), Some("10s"));
         assert_eq!(got.category, medicine(Some("Biogesic"), Some("500 mg")));
-        // price below cost stays valid (clearance)
-        assert!(got.price < got.cost);
+        assert_eq!(got.markup, MarkupRate::try_from("30").unwrap());
+        assert_eq!(got.price_override, Some(PriceCents::from_cents(300)));
 
         let food = validate_new_product(new_product(" SkyFlakes ", None, Category::Food)).unwrap();
         assert_eq!(food.name, "SkyFlakes");
@@ -124,7 +124,10 @@ mod tests {
 
     #[test]
     fn validate_new_product_allows_unbranded_medicine_and_no_size() {
-        let input = new_product("Ibuprofen", None, medicine(None, None));
+        let input = NewProduct {
+            price_override: None,
+            ..new_product("Ibuprofen", None, medicine(None, None))
+        };
         assert_eq!(validate_new_product(input.clone()), Ok(input));
     }
 
@@ -156,8 +159,8 @@ mod tests {
             id: ProductId(42),
             name: " Cotton Bandage ".into(),
             size: None,
-            cost: PriceCents::from_cents(2000),
-            price: PriceCents::from_cents(3500),
+            markup: MarkupRate::try_from("50").unwrap(),
+            price_override: None,
             category: Category::Misc,
             status: ProductStatus::Inactive,
         };
@@ -166,6 +169,17 @@ mod tests {
         assert_eq!(got.id, ProductId(42));
         assert_eq!(got.status, ProductStatus::Inactive);
         assert_eq!(got.name, "Cotton Bandage");
+        assert_eq!(got.markup, MarkupRate::try_from("50").unwrap());
+        assert_eq!(got.price_override, None);
+
+        let with_override = Product {
+            price_override: Some(PriceCents::from_cents(3500)),
+            ..product.clone()
+        };
+        assert_eq!(
+            validate_product(with_override).unwrap().price_override,
+            Some(PriceCents::from_cents(3500))
+        );
 
         let blank_name = Product {
             name: "  ".into(),
