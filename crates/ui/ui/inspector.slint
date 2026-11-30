@@ -6,6 +6,7 @@ import { InventoryState, InventoryActions } from "globals.slint";
 component Metric inherits VerticalLayout {
     in property <string> label;
     in property <string> value;
+    preferred-width: 0px;
     spacing: 2px;
 
     Text {
@@ -103,8 +104,44 @@ export component ProductInspectorPane inherits Rectangle {
                 HorizontalLayout {
                     spacing: 16px;
 
-                    Metric { horizontal-stretch: 1; label: "COST"; value: InventoryState.detail.cost; }
-                    Metric { horizontal-stretch: 1; label: "SELLING PRICE"; value: InventoryState.detail.price; }
+                    Metric { horizontal-stretch: 1; label: "UNIT COST"; value: InventoryState.detail.cost; }
+                    Metric { horizontal-stretch: 1; label: "MARKUP"; value: InventoryState.detail.markup; }
+                }
+
+                HorizontalLayout {
+                    spacing: 16px;
+
+                    VerticalLayout {
+                        preferred-width: 0px;
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+
+                            Text {
+                                text: "SELLING PRICE";
+                                font-size: 0.6875rem;
+                                font-weight: 700;
+                                color: Theme.ink-2;
+                                vertical-alignment: center;
+                            }
+
+                            if InventoryState.detail.has-price-override : StatusPill {
+                                text: "MANUAL";
+                                tone: BadgeTone.warn;
+                            }
+                        }
+
+                        Text {
+                            text: InventoryState.detail.price;
+                            font-size: 1.125rem;
+                            font-weight: 700;
+                            color: Theme.ink;
+                        }
+                    }
+
                     Metric { horizontal-stretch: 1; label: "ON HAND"; value: InventoryState.detail.on-hand; }
                 }
 

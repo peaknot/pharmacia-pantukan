@@ -9,7 +9,7 @@ component FormRow inherits HorizontalLayout {
 
     Text {
         text: root.label;
-        width: 120px;
+        width: 132px;
         font-size: 0.8125rem;
         color: Theme.ink-2;
         vertical-alignment: center;
@@ -142,22 +142,22 @@ export component ProductModal inherits ModalFrame {
         }
 
         FormRow {
-            label: "Cost (₱)";
+            label: "Markup (%)";
 
             LineEdit {
                 horizontal-stretch: 1;
-                placeholder-text: "0.00";
-                text <=> InventoryState.form-cost;
+                placeholder-text: "e.g. 30 or 25.5";
+                text <=> InventoryState.form-markup;
             }
         }
 
         FormRow {
-            label: "Selling price (₱)";
+            label: "Price override (₱)";
 
             LineEdit {
                 horizontal-stretch: 1;
-                placeholder-text: "0.00";
-                text <=> InventoryState.form-price;
+                placeholder-text: "Optional — auto whole-peso price";
+                text <=> InventoryState.form-price-override;
             }
         }
 
@@ -217,12 +217,12 @@ export component ReceiveBatchModal inherits ModalFrame {
         }
 
         FormRow {
-            label: "Unit cost (₱)";
+            label: "Total cost (₱)";
 
             LineEdit {
                 horizontal-stretch: 1;
-                placeholder-text: "0.00";
-                text <=> InventoryState.batch-unit-cost;
+                placeholder-text: "Total batch cost, e.g. 350.00";
+                text <=> InventoryState.batch-total-cost;
             }
         }
 

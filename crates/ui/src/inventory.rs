@@ -9,7 +9,6 @@ use pharmacia_core::model::{
     ProductWithStock, SortDir, StockBatch,
 };
 use rusqlite::Connection;
-use slint::SharedString;
 
 use crate::format::{
     self, EXPIRING_SOON_DAYS, ProductFormValues, filter_category_from_index,
@@ -47,7 +46,11 @@ impl StockPreset {
         }
     }
 
-    fn stock_and_expiry(self, today: NaiveDate) -> (Option<u32>, Option<u32>, Option<ExpiryFilter>) {
+    // TODO: convert return type into a struct
+    fn stock_and_expiry(
+        self,
+        today: NaiveDate,
+    ) -> (Option<u32>, Option<u32>, Option<ExpiryFilter>) {
         match self {
             Self::All => (None, None, None),
             Self::OutOfStock => (None, Some(0), None),
@@ -70,6 +73,7 @@ impl StockPreset {
     }
 }
 
+// NOTE: Can be expressed by bitflags
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortOption {
     NameAsc,
@@ -209,9 +213,8 @@ impl InventoryController {
             .map(|item| ProductFormValues::from_product(&item.product))
     }
 
-    pub fn default_batch_cost_for_selected(&self) -> Option<SharedString> {
-        self.selected_item()
-            .map(|item| format::format_price_editable(item.product.cost))
+    pub fn has_selection(&self) -> bool {
+        self.selected_item().is_some()
     }
 
     pub fn create_product(&mut self, form: &ProductFormValues) -> Result<Product, String> {
@@ -223,10 +226,7 @@ impl InventoryController {
         Ok(created)
     }
 
-    pub fn update_selected_product(
-        &mut self,
-        form: &ProductFormValues,
-    ) -> Result<Product, String> {
+    pub fn update_selected_product(&mut self, form: &ProductFormValues) -> Result<Product, String> {
         let id = self
             .selected_id
             .ok_or_else(|| "Select a product first.".to_owned())?;
@@ -237,8 +237,8 @@ impl InventoryController {
                 id,
                 name: valid.name,
                 size: valid.size,
-                cost: valid.cost,
-                price: valid.price,
+                markup: valid.markup,
+                price_override: valid.price_override,
                 category: valid.category,
                 status: valid.status,
             },
@@ -257,13 +257,14 @@ impl InventoryController {
         let product_id = self
             .selected_id
             .ok_or_else(|| "Select a product first.".to_owned())?;
-        let (qty_received, unit_cost, expiry) = format::parse_batch_form(qty_raw, cost_raw, expiry_raw)?;
+        let (qty_received, total_cost, expiry) =
+            format::parse_batch_form(qty_raw, cost_raw, expiry_raw)?;
         let batch = product::receive_stock_batch(
             &mut self.conn,
             NewStockBatch {
                 product_id,
                 qty_received,
-                unit_cost,
+                total_cost,
                 expiry,
                 received_at: (self.clock)(),
             },
@@ -319,7 +320,7 @@ impl InventoryController {
             sort_dir,
         };
 
-        self.products = list_products(&self.conn, &filter)?;
+        self.products = list_products(&self.conn, &filter, today)?;
 
         let keep_selected = self
             .selected_id
@@ -331,7 +332,7 @@ impl InventoryController {
         self.batches = match self.selected_id {
             Some(id) => {
                 // Ensure deleted/absent IDs clear safely even if a caller queries directly.
-                if get_product(&self.conn, id)?.is_some() {
+                if get_product(&self.conn, id, today)?.is_some() {
                     list_product_batches(&self.conn, id)?
                 } else {
                     Vec::new()
@@ -362,7 +363,9 @@ mod tests {
     use chrono::TimeZone;
     use pharmacia_core::db::open_in_memory;
     use pharmacia_core::db::operations::product::{create_product, receive_stock_batch};
-    use pharmacia_core::model::{Category, Drug, NewProduct, NewStockBatch, PriceCents, ProductStatus};
+    use pharmacia_core::model::{
+        Category, Drug, MarkupRate, NewProduct, NewStockBatch, PriceCents, ProductStatus,
+    };
 
     use super::*;
     use crate::demo::seed_demo_if_empty;
@@ -373,6 +376,10 @@ mod tests {
 
     fn cents(s: &str) -> PriceCents {
         PriceCents::try_from(s).unwrap()
+    }
+
+    fn pct(s: &str) -> MarkupRate {
+        MarkupRate::try_from(s).unwrap()
     }
 
     #[test]
@@ -395,7 +402,12 @@ mod tests {
         ctrl.set_preset_index(2).unwrap();
         let expired = ctrl.snapshot();
         assert!(!expired.products.is_empty());
-        assert!(expired.products.iter().all(|r| r.expiry_text.starts_with("Expired ")));
+        assert!(
+            expired
+                .products
+                .iter()
+                .all(|r| r.expiry_text.starts_with("Expired "))
+        );
 
         // Expiring <= 30d (index 3) vs <= 90d (index 4)
         ctrl.set_preset_index(3).unwrap();
@@ -422,8 +434,8 @@ mod tests {
             NewProduct {
                 name: "Biogesic".into(),
                 size: None,
-                cost: cents("3.50"),
-                price: cents("5.00"),
+                markup: pct("35"),
+                price_override: None,
                 category: Category::Medicine(Drug {
                     brand_name: Some("Biogesic".into()),
                     strength: Some("500 mg".into()),
@@ -437,8 +449,8 @@ mod tests {
             NewProduct {
                 name: "SkyFlakes".into(),
                 size: Some("25g".into()),
-                cost: cents("7.00"),
-                price: cents("10.00"),
+                markup: pct("40"),
+                price_override: None,
                 category: Category::Food,
                 status: ProductStatus::Active,
             },
@@ -476,8 +488,8 @@ mod tests {
             NewProduct {
                 name: "Seeded Item".into(),
                 size: None,
-                cost: cents("1.00"),
-                price: cents("2.00"),
+                markup: pct("50"),
+                price_override: None,
                 category: Category::Misc,
                 status: ProductStatus::Active,
             },
@@ -488,7 +500,7 @@ mod tests {
             NewStockBatch {
                 product_id: p.id,
                 qty_received: 5,
-                unit_cost: cents("1.00"),
+                total_cost: cents("5.00"),
                 expiry: None,
                 received_at: fixed_now(),
             },
@@ -496,6 +508,7 @@ mod tests {
         .unwrap();
 
         let mut ctrl = InventoryController::with_clock(conn, fixed_now).unwrap();
+        assert!(ctrl.has_selection());
 
         let created = ctrl
             .create_product(&ProductFormValues {
@@ -504,33 +517,46 @@ mod tests {
                 brand: "Alnix".into(),
                 strength: "10 mg".into(),
                 size: "10s".into(),
-                cost: "8.00".into(),
-                price: "12.00".into(),
+                markup: "50".into(),
+                price_override: "".into(),
                 status_index: 0,
             })
             .unwrap();
-        assert_eq!(ctrl.snapshot().detail.name, "Cetirizine");
-        assert_eq!(ctrl.default_batch_cost_for_selected().as_deref(), Some("8.00"));
+        let initial_snap = ctrl.snapshot();
+        assert_eq!(initial_snap.detail.name, "Cetirizine");
+        assert_eq!(initial_snap.detail.cost, "—");
+        assert_eq!(initial_snap.detail.price, "—");
+        assert_eq!(initial_snap.detail.markup, "50.00%");
+        assert!(!initial_snap.detail.has_price_override);
 
-        // Receive an undated batch, then a dated batch; dated batch must become NEXT FEFO.
-        ctrl.receive_batch_for_selected("10", "8.00", "").unwrap();
-        ctrl.receive_batch_for_selected("6", "8.25", "2027-03-01")
+        // Receive an undated batch (10 units, ₱80.00 -> ₱8.00/unit -> ₱12.00 price),
+        // then a dated batch (6 units, ₱49.50 -> ₱8.25/unit -> ₱12.38 -> ₱13.00 price).
+        ctrl.receive_batch_for_selected("10", "80.00", "").unwrap();
+        ctrl.receive_batch_for_selected("6", "49.50", "2027-03-01")
             .unwrap();
 
         let snap = ctrl.snapshot();
         assert_eq!(snap.detail.on_hand, "16");
+        assert_eq!(snap.detail.cost, "₱8.25");
+        assert_eq!(snap.detail.price, "₱13.00");
+        assert!(!snap.detail.has_price_override);
         assert_eq!(snap.batches.len(), 2);
         assert_eq!(snap.batches[0].tag_text, "NEXT FEFO");
         assert!(snap.batches[0].is_next_fefo);
         assert_eq!(snap.batches[0].expiry_text, "Exp 2027-03-01");
+        assert_eq!(snap.batches[0].unit_cost, "₱8.25/unit (₱49.50)");
 
-        // Edit selected Medicine -> Food clears medicine fields cleanly.
+        // Edit selected Medicine -> Food and set a manual price override.
         let mut edit_form = ctrl.edit_form_for_selected().unwrap();
         edit_form.category_index = 2;
         edit_form.name = "Cetirizine Snack".into();
+        edit_form.price_override = "11.50".into();
         let updated = ctrl.update_selected_product(&edit_form).unwrap();
         assert_eq!(updated.id, created.id);
         assert_eq!(updated.category, Category::Food);
-        assert_eq!(ctrl.snapshot().detail.category_label, "Food");
+        let after_edit = ctrl.snapshot();
+        assert_eq!(after_edit.detail.category_label, "Food");
+        assert_eq!(after_edit.detail.price, "₱11.50");
+        assert!(after_edit.detail.has_price_override);
     }
 }

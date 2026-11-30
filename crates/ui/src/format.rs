@@ -2,8 +2,8 @@ use chrono::{Days, NaiveDate};
 use pharmacia_core::decimal::DecimalParseErr;
 use pharmacia_core::logic::product::validate_new_product;
 use pharmacia_core::model::{
-    BatchId, Category, CategoryKind, Drug, NewProduct, PriceCents, Product, ProductStatus,
-    ProductWithStock, StockBatch,
+    BatchId, Category, CategoryKind, Drug, MarkupRate, NewProduct, PriceCents, Product,
+    ProductStatus, ProductWithStock, StockBatch,
 };
 use slint::SharedString;
 
@@ -18,8 +18,8 @@ pub struct ProductFormValues {
     pub brand: SharedString,
     pub strength: SharedString,
     pub size: SharedString,
-    pub cost: SharedString,
-    pub price: SharedString,
+    pub markup: SharedString,
+    pub price_override: SharedString,
     pub status_index: i32,
 }
 
@@ -39,8 +39,11 @@ impl ProductFormValues {
             brand,
             strength,
             size: product.size.as_deref().unwrap_or_default().into(),
-            cost: format_price_editable(product.cost),
-            price: format_price_editable(product.price),
+            markup: format_markup_editable(product.markup),
+            price_override: product
+                .price_override
+                .map(format_price_editable)
+                .unwrap_or_default(),
             status_index: form_status_index(product.status),
         }
     }
@@ -86,6 +89,15 @@ pub fn format_price_editable(price: PriceCents) -> SharedString {
     slint::format!("{}.{:02}", price.cents() / 100, price.cents() % 100)
 }
 
+pub fn format_markup_editable(rate: MarkupRate) -> SharedString {
+    let bp = rate.basis_point();
+    if bp % 100 == 0 {
+        slint::format!("{}", bp / 100)
+    } else {
+        slint::format!("{}.{:02}", bp / 100, bp % 100)
+    }
+}
+
 pub fn parse_price_field(label: &str, raw: &str) -> Result<PriceCents, String> {
     let cleaned = raw.trim().strip_prefix('₱').unwrap_or(raw).trim();
     PriceCents::try_from(cleaned).map_err(|err| match err {
@@ -96,6 +108,31 @@ pub fn parse_price_field(label: &str, raw: &str) -> Result<PriceCents, String> {
         }
         DecimalParseErr::Negative => format!("{label}: amount cannot be negative."),
         DecimalParseErr::OutOfRange => format!("{label}: amount is too large."),
+    })
+}
+
+pub fn parse_optional_price_field(label: &str, raw: &str) -> Result<Option<PriceCents>, String> {
+    let cleaned = raw.trim().strip_prefix('₱').unwrap_or(raw).trim();
+    if cleaned.is_empty() {
+        return Ok(None);
+    }
+    parse_price_field(label, cleaned).map(Some)
+}
+
+pub fn parse_markup_field(raw: &str) -> Result<MarkupRate, String> {
+    let cleaned = raw.trim().strip_suffix('%').unwrap_or(raw).trim();
+    MarkupRate::try_from(cleaned).map_err(|err| match err {
+        DecimalParseErr::Empty => {
+            "Markup %: enter a percentage (for example, 30 or 25.5).".to_owned()
+        }
+        DecimalParseErr::NotANumber => {
+            "Markup %: enter a valid percentage like 30 or 25.5.".to_owned()
+        }
+        DecimalParseErr::TooManyDecimals => {
+            "Markup %: use at most two decimal places.".to_owned()
+        }
+        DecimalParseErr::Negative => "Markup %: percentage cannot be negative.".to_owned(),
+        DecimalParseErr::OutOfRange => "Markup %: percentage cannot exceed 1000%.".to_owned(),
     })
 }
 
@@ -122,8 +159,8 @@ pub fn parse_product_form(input: &ProductFormValues) -> Result<NewProduct, Strin
         _ => return Err("Select a valid category.".to_owned()),
     };
 
-    let cost = parse_price_field("Cost", &input.cost)?;
-    let price = parse_price_field("Selling price", &input.price)?;
+    let markup = parse_markup_field(&input.markup)?;
+    let price_override = parse_optional_price_field("Price override", &input.price_override)?;
     let status = match input.status_index {
         0 => ProductStatus::Active,
         1 => ProductStatus::Inactive,
@@ -133,8 +170,8 @@ pub fn parse_product_form(input: &ProductFormValues) -> Result<NewProduct, Strin
     validate_new_product(NewProduct {
         name: trimmed_name.to_owned(),
         size: non_empty_opt(&input.size),
-        cost,
-        price,
+        markup,
+        price_override,
         category,
         status,
     })
@@ -153,7 +190,7 @@ pub fn parse_batch_form(
         .filter(|&n| n > 0)
         .ok_or_else(|| "Quantity must be a whole number greater than zero.".to_owned())?;
 
-    let unit_cost = parse_price_field("Unit cost", cost_raw)?;
+    let total_cost = parse_price_field("Total cost", cost_raw)?;
 
     let trimmed_expiry = expiry_raw.trim();
     let expiry = if trimmed_expiry.is_empty() {
@@ -165,7 +202,7 @@ pub fn parse_batch_form(
         Some(date)
     };
 
-    Ok((qty, unit_cost, expiry))
+    Ok((qty, total_cost, expiry))
 }
 
 pub fn format_subtitle(product: &Product) -> SharedString {
@@ -191,7 +228,9 @@ pub fn to_product_row(item: &ProductWithStock, today: NaiveDate) -> ProductRow {
         name: item.product.name.as_str().into(),
         subtitle: format_subtitle(&item.product),
         category_label: category_label(&item.product.category).into(),
-        price: item.product.price.to_string().into(),
+        price: item
+            .price
+            .map_or_else(|| "—".into(), |p| p.to_string().into()),
         on_hand: slint::format!("{}", item.on_hand),
         expiry_text,
         expiry_tone,
@@ -218,8 +257,14 @@ pub fn to_selected_detail(
         category_label: category_label(&item.product.category).into(),
         status_label: if inactive { "Inactive" } else { "Active" }.into(),
         inactive,
-        cost: item.product.cost.to_string().into(),
-        price: item.product.price.to_string().into(),
+        cost: item
+            .unit_cost
+            .map_or_else(|| "—".into(), |c| c.to_string().into()),
+        markup: item.product.markup.to_string().into(),
+        price: item
+            .price
+            .map_or_else(|| "—".into(), |p| p.to_string().into()),
+        has_price_override: item.product.price_override.is_some(),
         on_hand: slint::format!("{}", item.on_hand),
         next_expiry_text,
         next_expiry_tone,
@@ -255,7 +300,7 @@ pub fn to_batch_rows(
 
             BatchRow {
                 qty_text: slint::format!("{} / {}", batch.qty_on_hand, batch.qty_received),
-                unit_cost: batch.unit_cost.to_string().into(),
+                unit_cost: slint::format!("{}/unit ({})", batch.unit_cost, batch.total_cost),
                 expiry_text,
                 received_text: slint::format!("Received {}", batch.received_at.date_naive()),
                 tag_text: tag_text.into(),
@@ -319,7 +364,7 @@ fn format_expiry_status(
 #[cfg(test)]
 mod tests {
     use chrono::{DateTime, TimeZone, Utc};
-    use pharmacia_core::model::{Drug, ProductId};
+    use pharmacia_core::model::{Drug, MarkupRate, ProductId};
 
     use super::*;
     use crate::BadgeTone;
@@ -336,6 +381,10 @@ mod tests {
         PriceCents::try_from(s).unwrap()
     }
 
+    fn pct(s: &str) -> MarkupRate {
+        MarkupRate::try_from(s).unwrap()
+    }
+
     #[test]
     fn price_editable_roundtrips_and_accepts_optional_peso_prefix() {
         assert_eq!(format_price_editable(cents("3.50")), "3.50");
@@ -348,6 +397,35 @@ mod tests {
         assert!(parse_price_field("Cost", "").unwrap_err().contains("Cost"));
         assert!(parse_price_field("Price", "-5").unwrap_err().contains("Price"));
         assert!(parse_price_field("Price", "1.234").unwrap_err().contains("Price"));
+
+        assert_eq!(parse_optional_price_field("Price override", "  "), Ok(None));
+        assert_eq!(
+            parse_optional_price_field("Price override", "₱4.50"),
+            Ok(Some(cents("4.50")))
+        );
+        assert!(
+            parse_optional_price_field("Price override", "-1")
+                .unwrap_err()
+                .contains("Price override")
+        );
+    }
+
+    #[test]
+    fn markup_editable_and_parser_validate_bounds_and_optional_percent_suffix() {
+        assert_eq!(format_markup_editable(pct("30")), "30");
+        assert_eq!(format_markup_editable(pct("25.5")), "25.50");
+        assert_eq!(format_markup_editable(MarkupRate::ZERO), "0");
+
+        assert_eq!(parse_markup_field(" 30 "), Ok(pct("30")));
+        assert_eq!(parse_markup_field("25.5%"), Ok(pct("25.5")));
+        assert_eq!(parse_markup_field("0%"), Ok(MarkupRate::ZERO));
+        assert_eq!(parse_markup_field("1000"), Ok(pct("1000")));
+
+        assert!(parse_markup_field("").unwrap_err().contains("Markup"));
+        assert!(parse_markup_field("-5").unwrap_err().contains("negative"));
+        assert!(parse_markup_field("1000.01").unwrap_err().contains("1000"));
+        assert!(parse_markup_field("1.234").unwrap_err().contains("decimal"));
+        assert!(parse_markup_field("abc").unwrap_err().contains("Markup"));
     }
 
     #[test]
@@ -358,8 +436,8 @@ mod tests {
             brand: " Biogesic ".into(),
             strength: "  ".into(),
             size: " 10s ".into(),
-            cost: "3.50".into(),
-            price: "₱5.00".into(),
+            markup: "35%".into(),
+            price_override: "  ".into(),
             status_index: 0,
         };
         assert_eq!(
@@ -367,8 +445,8 @@ mod tests {
             NewProduct {
                 name: "Paracetamol".into(),
                 size: Some("10s".into()),
-                cost: cents("3.50"),
-                price: cents("5.00"),
+                markup: pct("35"),
+                price_override: None,
                 category: Category::Medicine(Drug {
                     brand_name: Some("Biogesic".into()),
                     strength: None,
@@ -384,8 +462,8 @@ mod tests {
             brand: "Leftover Brand".into(),
             strength: "500 mg".into(),
             size: "".into(),
-            cost: "7.00".into(),
-            price: "10.00".into(),
+            markup: "40".into(),
+            price_override: "₱10.00".into(),
             status_index: 1,
         };
         assert_eq!(
@@ -393,8 +471,8 @@ mod tests {
             NewProduct {
                 name: "SkyFlakes".into(),
                 size: None,
-                cost: cents("7.00"),
-                price: cents("10.00"),
+                markup: pct("40"),
+                price_override: Some(cents("10.00")),
                 category: Category::Food,
                 status: ProductStatus::Inactive,
             }
@@ -414,19 +492,24 @@ mod tests {
     }
 
     #[test]
-    fn parse_batch_form_validates_qty_cost_and_optional_iso_date() {
+    fn parse_batch_form_validates_qty_total_cost_and_optional_iso_date() {
         assert_eq!(
-            parse_batch_form(" 12 ", "₱3.50", " 2027-06-30 ").unwrap(),
-            (12, cents("3.50"), Some(d(2027, 6, 30)))
+            parse_batch_form(" 12 ", "₱42.00", " 2027-06-30 ").unwrap(),
+            (12, cents("42.00"), Some(d(2027, 6, 30)))
         );
         assert_eq!(
-            parse_batch_form("5", "10", "   ").unwrap(),
-            (5, cents("10.00"), None)
+            parse_batch_form("5", "50", "   ").unwrap(),
+            (5, cents("50.00"), None)
         );
 
         assert!(parse_batch_form("0", "10.00", "").is_err());
         assert!(parse_batch_form("abc", "10.00", "").is_err());
         assert!(parse_batch_form("5", "-1", "").is_err());
+        assert!(
+            parse_batch_form("5", "", "")
+                .unwrap_err()
+                .contains("Total cost")
+        );
         let bad_date = parse_batch_form("5", "10.00", "2026-02-30").unwrap_err();
         assert!(bad_date.contains("YYYY-MM-DD"));
         let slash_date = parse_batch_form("5", "10.00", "12/01/2026").unwrap_err();
@@ -441,8 +524,8 @@ mod tests {
             id: ProductId(1),
             name: "Paracetamol".into(),
             size: Some("10s".into()),
-            cost: cents("3.50"),
-            price: cents("5.00"),
+            markup: pct("35"),
+            price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("Biogesic".into()),
                 strength: Some("500 mg tab".into()),
@@ -454,23 +537,28 @@ mod tests {
         let form = ProductFormValues::from_product(&med);
         assert_eq!(form.category_index, 0);
         assert_eq!(form.brand, "Biogesic");
-        assert_eq!(form.cost, "3.50");
-        assert_eq!(form.price, "5.00");
+        assert_eq!(form.markup, "35");
+        assert_eq!(form.price_override, "");
 
         let soon = to_product_row(
             &ProductWithStock {
                 product: med.clone(),
+                unit_cost: Some(cents("3.50")),
+                price: Some(cents("5.00")),
                 on_hand: 20,
                 next_expiry: Some(d(2026, 12, 27)),
             },
             today,
         );
+        assert_eq!(soon.price, "₱5.00");
         assert_eq!(soon.expiry_text, "Exp 2026-12-27");
         assert_eq!(soon.expiry_tone, BadgeTone::Warn);
 
         let good = to_product_row(
             &ProductWithStock {
                 product: med.clone(),
+                unit_cost: Some(cents("3.50")),
+                price: Some(cents("5.00")),
                 on_hand: 20,
                 next_expiry: Some(d(2026, 12, 28)),
             },
@@ -480,7 +568,12 @@ mod tests {
         assert_eq!(good.expiry_tone, BadgeTone::Good);
 
         let expired_item = ProductWithStock {
-            product: med.clone(),
+            product: Product {
+                price_override: Some(cents("4.50")),
+                ..med.clone()
+            },
+            unit_cost: Some(cents("3.50")),
+            price: Some(cents("4.50")),
             on_hand: 4,
             next_expiry: Some(d(2026, 11, 26)),
         };
@@ -490,19 +583,31 @@ mod tests {
 
         let detail = to_selected_detail(Some(&expired_item), today);
         assert!(detail.has_selection);
+        assert_eq!(detail.cost, "₱3.50");
+        assert_eq!(detail.markup, "35.00%");
+        assert_eq!(detail.price, "₱4.50");
+        assert!(detail.has_price_override);
         assert_eq!(detail.next_expiry_text, "Expired 2026-11-26");
         assert_eq!(detail.next_expiry_tone, BadgeTone::Danger);
 
-        let oos = to_product_row(
-            &ProductWithStock {
-                product: med,
-                on_hand: 0,
-                next_expiry: None,
-            },
-            today,
-        );
+        // Unstocked product with no override shows em-dash for unit cost and selling price.
+        let unstocked = ProductWithStock {
+            product: med,
+            unit_cost: None,
+            price: None,
+            on_hand: 0,
+            next_expiry: None,
+        };
+        let oos = to_product_row(&unstocked, today);
+        assert_eq!(oos.price, "—");
         assert_eq!(oos.expiry_text, "Out of stock");
         assert_eq!(oos.expiry_tone, BadgeTone::Neutral);
+
+        let oos_detail = to_selected_detail(Some(&unstocked), today);
+        assert_eq!(oos_detail.cost, "—");
+        assert_eq!(oos_detail.price, "—");
+        assert_eq!(oos_detail.markup, "35.00%");
+        assert!(!oos_detail.has_price_override);
 
         assert!(!to_selected_detail(None, today).has_selection);
     }
@@ -516,6 +621,7 @@ mod tests {
                 product_id: ProductId(1),
                 qty_received: 10,
                 qty_on_hand: 4,
+                total_cost: cents("70.00"),
                 unit_cost: cents("7.00"),
                 expiry: Some(d(2026, 10, 1)),
                 received_at: ts(2026, 9, 1),
@@ -525,6 +631,7 @@ mod tests {
                 product_id: ProductId(1),
                 qty_received: 20,
                 qty_on_hand: 12,
+                total_cost: cents("70.00"),
                 unit_cost: cents("3.50"),
                 expiry: Some(d(2026, 12, 1)),
                 received_at: ts(2026, 11, 10),
@@ -534,6 +641,7 @@ mod tests {
                 product_id: ProductId(1),
                 qty_received: 15,
                 qty_on_hand: 8,
+                total_cost: cents("54.00"),
                 unit_cost: cents("3.60"),
                 expiry: None,
                 received_at: ts(2026, 11, 18),
@@ -543,6 +651,7 @@ mod tests {
                 product_id: ProductId(1),
                 qty_received: 10,
                 qty_on_hand: 0,
+                total_cost: cents("32.00"),
                 unit_cost: cents("3.20"),
                 expiry: Some(d(2026, 1, 15)),
                 received_at: ts(2025, 12, 2),
@@ -557,6 +666,7 @@ mod tests {
         assert!(!rows[0].is_next_fefo);
 
         assert_eq!(rows[1].qty_text, "12 / 20");
+        assert_eq!(rows[1].unit_cost, "₱3.50/unit (₱70.00)");
         assert_eq!(rows[1].tag_text, "NEXT FEFO");
         assert_eq!(rows[1].tag_tone, BadgeTone::Good);
         assert!(rows[1].is_next_fefo);

@@ -34,7 +34,9 @@ export struct SelectedProductDetail {
     status-label: string,
     inactive: bool,
     cost: string,
+    markup: string,
     price: string,
+    has-price-override: bool,
     on-hand: string,
     next-expiry-text: string,
     next-expiry-tone: BadgeTone,
@@ -84,7 +86,7 @@ export global InventoryState {
             name: "Mineral Water",
             subtitle: "500 ml",
             category-label: "Beverage",
-            price: "₱15.00",
+            price: "—",
             on-hand: "0",
             expiry-text: "Out of stock",
             expiry-tone: BadgeTone.neutral,
@@ -100,8 +102,10 @@ export global InventoryState {
         category-label: "Medicine",
         status-label: "Active",
         inactive: false,
-        cost: "₱3.50",
+        cost: "₱3.60",
+        markup: "35.00%",
         price: "₱5.00",
+        has-price-override: false,
         on-hand: "20",
         next-expiry-text: "2026-12-01",
         next-expiry-tone: BadgeTone.warn,
@@ -109,7 +113,7 @@ export global InventoryState {
     in property <[BatchRow]> batches: [
         {
             qty-text: "12 / 20",
-            unit-cost: "₱3.50",
+            unit-cost: "₱3.50/unit (₱70.00)",
             expiry-text: "Exp 2026-12-01",
             received-text: "Received 2026-11-10",
             tag-text: "NEXT FEFO",
@@ -119,7 +123,7 @@ export global InventoryState {
         },
         {
             qty-text: "8 / 15",
-            unit-cost: "₱3.60",
+            unit-cost: "₱3.60/unit (₱54.00)",
             expiry-text: "Exp 2027-06-01",
             received-text: "Received 2026-11-18",
             tag-text: "",
@@ -129,7 +133,7 @@ export global InventoryState {
         },
         {
             qty-text: "0 / 10",
-            unit-cost: "₱3.20",
+            unit-cost: "₱3.20/unit (₱32.00)",
             expiry-text: "Exp 2026-01-15",
             received-text: "Received 2025-12-02",
             tag-text: "DEPLETED",
@@ -146,11 +150,11 @@ export global InventoryState {
     in-out property <string> form-brand;
     in-out property <string> form-strength;
     in-out property <string> form-size;
-    in-out property <string> form-cost;
-    in-out property <string> form-price;
+    in-out property <string> form-markup;
+    in-out property <string> form-price-override;
     in-out property <int> form-status-index: 0;
     in-out property <string> batch-qty;
-    in-out property <string> batch-unit-cost;
+    in-out property <string> batch-total-cost;
     in-out property <string> batch-expiry;
     in property <string> form-error;
 

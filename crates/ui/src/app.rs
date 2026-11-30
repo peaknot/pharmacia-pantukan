@@ -109,8 +109,8 @@ pub fn bind(ui: &MainWindow, controller: InventoryController) {
                 brand: SharedString::new(),
                 strength: SharedString::new(),
                 size: SharedString::new(),
-                cost: SharedString::new(),
-                price: SharedString::new(),
+                markup: SharedString::new(),
+                price_override: SharedString::new(),
                 status_index: 0,
             });
             state.set_form_error(SharedString::new());
@@ -136,12 +136,12 @@ pub fn bind(ui: &MainWindow, controller: InventoryController) {
         let (ui_w, ctrl) = (ui.as_weak(), ctrl.clone());
         actions.on_open_receive_batch(move || {
             let Some(ui) = ui_w.upgrade() else { return };
-            let Some(cost) = ctrl.borrow().default_batch_cost_for_selected() else {
+            if !ctrl.borrow().has_selection() {
                 return;
-            };
+            }
             let state = ui.global::<InventoryState>();
             state.set_batch_qty(SharedString::new());
-            state.set_batch_unit_cost(cost);
+            state.set_batch_total_cost(SharedString::new());
             state.set_batch_expiry(SharedString::new());
             state.set_form_error(SharedString::new());
             state.set_modal(ModalKind::ReceiveBatch);
@@ -199,14 +199,18 @@ pub fn bind(ui: &MainWindow, controller: InventoryController) {
 
             match c.receive_batch_for_selected(
                 &state.get_batch_qty(),
-                &state.get_batch_unit_cost(),
+                &state.get_batch_total_cost(),
                 &state.get_batch_expiry(),
             ) {
                 Ok(batch) => {
                     state.set_modal(ModalKind::None);
                     state.set_form_error(SharedString::new());
                     state.set_banner_tone(BadgeTone::Good);
-                    state.set_banner_text(slint::format!("Received {} units", batch.qty_received));
+                    state.set_banner_text(slint::format!(
+                        "Received {} units ({}/unit)",
+                        batch.qty_received,
+                        batch.unit_cost
+                    ));
                     sync_ui(&ui, &c, &models);
                 }
                 Err(err) => {
@@ -264,8 +268,8 @@ fn write_product_form(state: &InventoryState<'_>, values: &ProductFormValues) {
     state.set_form_brand(values.brand.clone());
     state.set_form_strength(values.strength.clone());
     state.set_form_size(values.size.clone());
-    state.set_form_cost(values.cost.clone());
-    state.set_form_price(values.price.clone());
+    state.set_form_markup(values.markup.clone());
+    state.set_form_price_override(values.price_override.clone());
     state.set_form_status_index(values.status_index);
 }
 
@@ -276,8 +280,8 @@ fn read_product_form(state: &InventoryState<'_>) -> ProductFormValues {
         brand: state.get_form_brand(),
         strength: state.get_form_strength(),
         size: state.get_form_size(),
-        cost: state.get_form_cost(),
-        price: state.get_form_price(),
+        markup: state.get_form_markup(),
+        price_override: state.get_form_price_override(),
         status_index: state.get_form_status_index(),
     }
 }
