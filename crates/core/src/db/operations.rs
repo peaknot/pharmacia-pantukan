@@ -1,3 +1,4 @@
+pub mod eload;
 pub mod get;
 pub mod list;
 pub mod product;
@@ -13,8 +14,21 @@ use super::DbError;
 use super::sql_types;
 use crate::logic;
 use crate::model::{
-    CategoryKind, Product, ProductId, ProductSortBy, ProductWithStock, SortDir, StockBatch,
+    CategoryKind, Product, ProductId, ProductSortBy, ProductWithStock, SellableProduct, SortDir,
+    StockBatch,
 };
+
+pub(super) const PRODUCT_SELECT: &str = "\
+SELECT p.id,
+       p.name,
+       p.category,
+       p.brand_name,
+       p.strength,
+       p.size,
+       p.markup_bp,
+       p.price_override_cents,
+       p.status
+FROM product p";
 
 pub const BASE_SELECT: &str = "\
 SELECT p.id,
@@ -86,7 +100,8 @@ pub(super) struct ProductBaseRow {
     on_hand: u32,
     next_expiry: Option<NaiveDate>,
 }
-pub(super) fn map_product_base_row(row: &Row<'_>) -> rusqlite::Result<ProductBaseRow> {
+
+pub(super) fn map_product_columns(row: &Row<'_>) -> rusqlite::Result<Product> {
     let id: ProductId = row.get(0)?;
     let category_kind: CategoryKind = row.get(2)?;
     let brand_name: Option<String> = row.get(3)?;
@@ -102,7 +117,7 @@ pub(super) fn map_product_base_row(row: &Row<'_>) -> rusqlite::Result<ProductBas
             )
         })?;
 
-    let product = Product {
+    Ok(Product {
         id,
         name: row.get(1)?,
         size: row.get(5)?,
@@ -110,8 +125,11 @@ pub(super) fn map_product_base_row(row: &Row<'_>) -> rusqlite::Result<ProductBas
         price_override: row.get(7)?,
         category,
         status: row.get(8)?,
-    };
+    })
+}
 
+pub(super) fn map_product_base_row(row: &Row<'_>) -> rusqlite::Result<ProductBaseRow> {
+    let product = map_product_columns(row)?;
     let on_hand: u32 = row.get(9)?;
     let next_expiry: Option<NaiveDate> = row.get(10)?;
 
@@ -140,6 +158,28 @@ pub(super) fn build_product_with_stock(
         price,
         on_hand: base_row.on_hand,
         next_expiry: base_row.next_expiry,
+    }
+}
+
+pub(super) fn build_sellable_product(
+    product: Product,
+    batches: &[StockBatch],
+    today: NaiveDate,
+) -> SellableProduct {
+    let id = product.id;
+    let unit_cost = logic::stock::derive_unit_cost(batches, id, today);
+    let price = logic::pricing::resolve_selling_price(unit_cost, product.markup, product.price_override);
+    let sellable_on_hand = logic::stock::sellable_qty(batches, id, today);
+    let expired_on_hand = logic::stock::expired_qty(batches, id, today);
+    let next_sellable_expiry = logic::stock::next_sellable_expiry(batches, id, today);
+
+    SellableProduct {
+        product,
+        unit_cost,
+        price,
+        sellable_on_hand,
+        expired_on_hand,
+        next_sellable_expiry,
     }
 }
 
