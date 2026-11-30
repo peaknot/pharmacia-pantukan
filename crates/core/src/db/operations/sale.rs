@@ -30,6 +30,8 @@ pub enum SaleOpError {
     ProductNotFound(ProductId),
     #[error("product {} is inactive", .0.0)]
     ProductInactive(ProductId),
+    #[error("product {} has no stock cost yet", .0.0)]
+    ProductUnpriced(ProductId),
     #[error("promo {} not found", .0.0)]
     PromoNotFound(PromoId),
     #[error("promo {} is inactive", .0.0)]

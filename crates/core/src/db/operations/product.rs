@@ -6,7 +6,9 @@ use crate::db::{DbError, sql_types};
 use crate::logic;
 use crate::logic::product::ProductError;
 use crate::logic::stock::StockError;
-use crate::model::{BatchId, NewProduct, NewStockBatch, Product, ProductId, StockBatch};
+use crate::model::{
+    BatchId, MarkupRate, NewProduct, NewStockBatch, PriceCents, Product, ProductId, StockBatch,
+};
 
 pub use super::get::get_product;
 pub use super::list::list_products;
@@ -21,6 +23,8 @@ pub enum ProductOpError {
     Stock(#[from] StockError),
     #[error("product {} not found", .0.0)]
     ProductNotFound(ProductId),
+    #[error("computed selling price overflows maximum price")]
+    PriceOverflow,
 }
 
 impl From<rusqlite::Error> for ProductOpError {
@@ -38,7 +42,7 @@ pub fn create_product(
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
-        "INSERT INTO product (name, category, brand_name, strength, size, cost_cents, price_cents, status)
+        "INSERT INTO product (name, category, brand_name, strength, size, markup_bp, price_override_cents, status)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             &valid.name,
@@ -46,8 +50,8 @@ pub fn create_product(
             brand_name,
             strength,
             valid.size.as_deref(),
-            valid.cost,
-            valid.price,
+            valid.markup,
+            valid.price_override,
             valid.status,
         ],
     )?;
@@ -59,8 +63,8 @@ pub fn create_product(
         id,
         name: valid.name,
         size: valid.size,
-        cost: valid.cost,
-        price: valid.price,
+        markup: valid.markup,
+        price_override: valid.price_override,
         category: valid.category,
         status: valid.status,
     })
@@ -71,6 +75,20 @@ pub fn update_product(conn: &mut Connection, product: Product) -> Result<Product
     let (kind, brand_name, strength) = sql_types::category_to_sql(&valid.category);
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    if valid.price_override.is_none() {
+        let max_cost: Option<PriceCents> = tx.query_row(
+            "SELECT MAX(unit_cost_cents) FROM stock_batch WHERE product_id = ?1",
+            params![valid.id],
+            |row| row.get(0),
+        )?;
+        if let Some(cost) = max_cost
+            && logic::pricing::checked_selling_price(cost, valid.markup).is_none()
+        {
+            return Err(ProductOpError::PriceOverflow);
+        }
+    }
+
     let changed = tx.execute(
         "UPDATE product
          SET name = ?1,
@@ -78,8 +96,8 @@ pub fn update_product(conn: &mut Connection, product: Product) -> Result<Product
              brand_name = ?3,
              strength = ?4,
              size = ?5,
-             cost_cents = ?6,
-             price_cents = ?7,
+             markup_bp = ?6,
+             price_override_cents = ?7,
              status = ?8
          WHERE id = ?9",
         params![
@@ -88,8 +106,8 @@ pub fn update_product(conn: &mut Connection, product: Product) -> Result<Product
             brand_name,
             strength,
             valid.size.as_deref(),
-            valid.cost,
-            valid.price,
+            valid.markup,
+            valid.price_override,
             valid.status,
             valid.id,
         ],
@@ -108,18 +126,23 @@ pub fn receive_stock_batch(
     new_batch: NewStockBatch,
 ) -> Result<StockBatch, ProductOpError> {
     let (valid, unit_cost) = logic::stock::validate_new_batch(new_batch)?;
-
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let exists = tx
+
+    let pricing: Option<(MarkupRate, Option<PriceCents>)> = tx
         .query_row(
-            "SELECT 1 FROM product WHERE id = ?1",
+            "SELECT markup_bp, price_override_cents FROM product WHERE id = ?1",
             params![valid.product_id],
-            |_| Ok(()),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
 
-    if exists.is_none() {
-        return Err(ProductOpError::ProductNotFound(valid.product_id));
+    let (markup, price_override) =
+        pricing.ok_or(ProductOpError::ProductNotFound(valid.product_id))?;
+
+    if price_override.is_none()
+        && logic::pricing::checked_selling_price(unit_cost, markup).is_none()
+    {
+        return Err(ProductOpError::PriceOverflow);
     }
 
     let qty_on_hand = valid.qty_received;

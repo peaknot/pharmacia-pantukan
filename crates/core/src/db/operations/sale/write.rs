@@ -1,6 +1,7 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
+use crate::db::operations::load_batches_for_product;
 use crate::db::operations::sale::SaleOpError;
 use crate::db::operations::sale::read::load_sale;
 use crate::db::{DbError, sql_types};
@@ -37,13 +38,14 @@ pub fn add_goods(
     sale_id: SaleId,
     product_id: ProductId,
     qty: u32,
+    today: NaiveDate,
 ) -> Result<Sale, SaleOpError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let sale = load_sale(&tx, sale_id)?.ok_or(SaleOpError::SaleNotFound(sale_id))?;
 
-    let (unit_cost, unit_price, status): (PriceCents, PriceCents, ProductStatus) = tx
+    let (markup, price_override, status): (MarkupRate, Option<PriceCents>, ProductStatus) = tx
         .query_row(
-            "SELECT cost_cents, price_cents, status FROM product WHERE id = ?1",
+            "SELECT markup_bp, price_override_cents, status FROM product WHERE id = ?1",
             params![product_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -53,6 +55,13 @@ pub fn add_goods(
     if status != ProductStatus::Active {
         return Err(SaleOpError::ProductInactive(product_id));
     }
+
+    let batches = load_batches_for_product(&tx, product_id)?;
+    let unit_cost = logic::stock::derive_unit_cost(&batches, product_id, today)
+        .ok_or(SaleOpError::ProductUnpriced(product_id))?;
+    let unit_price =
+        logic::pricing::resolve_selling_price(Some(unit_cost), markup, price_override)
+            .ok_or(SaleError::TotalOverflow)?;
 
     let prev_status = sale.status;
     let updated = logic::sale::add_goods(
