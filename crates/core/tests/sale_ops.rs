@@ -35,19 +35,23 @@ fn ts_ms(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32, ms: u32
         + chrono::Duration::milliseconds(i64::from(ms))
 }
 
+fn pct(s: &str) -> MarkupRate {
+    MarkupRate::try_from(s).unwrap()
+}
+
 fn seed_product(
     conn: &Connection,
     name: &str,
-    cost: PriceCents,
-    price: PriceCents,
+    markup: MarkupRate,
+    price_override: Option<PriceCents>,
     category: &Category,
     status: ProductStatus,
 ) -> ProductId {
     let (kind, brand_name, strength) = category_to_sql(category);
     conn.execute(
-        "INSERT INTO product (name, category, brand_name, strength, cost_cents, price_cents, status)
+        "INSERT INTO product (name, category, brand_name, strength, markup_bp, price_override_cents, status)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![name, kind, brand_name, strength, cost, price, status],
+        params![name, kind, brand_name, strength, markup, price_override, status],
     )
     .unwrap();
     ProductId(conn.last_insert_rowid())
@@ -92,16 +96,16 @@ fn get_sale_returns_none_and_full_sale_in_insertion_order() {
     let p1 = seed_product(
         &conn,
         "Water",
-        cents("10.00"),
-        cents("15.00"),
+        pct("50"),
+        None,
         &Category::Beverage,
         ProductStatus::Active,
     );
     let p2 = seed_product(
         &conn,
         "Crackers",
-        cents("7.00"),
-        cents("10.00"),
+        pct("40"),
+        None,
         &Category::Food,
         ProductStatus::Active,
     );
@@ -200,8 +204,8 @@ fn list_sales_default_sorts_newest_first_with_totals_and_counts() {
     let p1 = seed_product(
         &conn,
         "Water",
-        cents("10.00"),
-        cents("15.00"),
+        pct("50"),
+        None,
         &Category::Beverage,
         ProductStatus::Active,
     );
@@ -286,8 +290,8 @@ fn list_sales_filters_by_statuses_and_empty_status_list() {
     let p1 = seed_product(
         &conn,
         "Water",
-        cents("10.00"),
-        cents("15.00"),
+        pct("50"),
+        None,
         &Category::Beverage,
         ProductStatus::Active,
     );
@@ -493,17 +497,27 @@ fn create_pause_resume_cancel_sale_lifecycle() {
 #[test]
 fn add_goods_snapshots_cost_and_price_merges_and_keeps_original_snapshot_after_catalog_change() {
     let mut conn = open_in_memory().unwrap();
+    let today = date(2026, 11, 24);
     let pid = seed_product(
         &conn,
         "Paracetamol",
-        cents("3.50"),
-        cents("5.00"),
+        pct("35"),
+        None,
         &Category::Misc,
         ProductStatus::Active,
     );
+    seed_batch(
+        &conn,
+        pid,
+        10,
+        10,
+        cents("3.50"),
+        None,
+        ts(2026, 11, 24, 8, 0, 0),
+    );
     let sale = create_sale(&mut conn, ts(2026, 11, 24, 9, 0, 0)).unwrap();
 
-    let after_first = add_goods(&mut conn, sale.id, pid, 2).unwrap();
+    let after_first = add_goods(&mut conn, sale.id, pid, 2, today).unwrap();
     assert_eq!(after_first.status, SaleStatus::OnGoing);
     assert_eq!(
         after_first.goods,
@@ -514,14 +528,23 @@ fn add_goods_snapshots_cost_and_price_merges_and_keeps_original_snapshot_after_c
         }]
     );
 
-    // Update catalog cost and price mid-sale; merging must preserve original snapshot
+    // Add a costlier batch and raise markup mid-sale; merging must preserve original snapshot.
+    seed_batch(
+        &conn,
+        pid,
+        10,
+        10,
+        cents("4.00"),
+        None,
+        ts(2026, 11, 24, 9, 1, 0),
+    );
     conn.execute(
-        "UPDATE product SET cost_cents = 400, price_cents = 600 WHERE id = ?1",
+        "UPDATE product SET markup_bp = 5000 WHERE id = ?1",
         params![pid],
     )
     .unwrap();
 
-    let after_merge = add_goods(&mut conn, sale.id, pid, 3).unwrap();
+    let after_merge = add_goods(&mut conn, sale.id, pid, 3, today).unwrap();
     assert_eq!(
         after_merge.goods,
         vec![GoodsLine {
@@ -546,19 +569,37 @@ fn add_goods_snapshots_cost_and_price_merges_and_keeps_original_snapshot_after_c
 #[test]
 fn add_goods_rejects_missing_or_inactive_product_zero_qty_paused_and_closed() {
     let mut conn = open_in_memory().unwrap();
+    let today = date(2026, 11, 24);
     let active = seed_product(
         &conn,
         "Water",
-        cents("10.00"),
-        cents("15.00"),
+        pct("50"),
+        None,
         &Category::Beverage,
+        ProductStatus::Active,
+    );
+    seed_batch(
+        &conn,
+        active,
+        10,
+        10,
+        cents("10.00"),
+        None,
+        ts(2026, 11, 24, 8, 0, 0),
+    );
+    let unstocked = seed_product(
+        &conn,
+        "No Stock Item",
+        pct("30"),
+        Some(cents("12.00")),
+        &Category::Misc,
         ProductStatus::Active,
     );
     let inactive = seed_product(
         &conn,
         "Old Bandage",
-        cents("20.00"),
-        cents("35.00"),
+        pct("75"),
+        None,
         &Category::Misc,
         ProductStatus::Inactive,
     );
@@ -566,28 +607,32 @@ fn add_goods_rejects_missing_or_inactive_product_zero_qty_paused_and_closed() {
     let sale = create_sale(&mut conn, ts(2026, 11, 24, 9, 0, 0)).unwrap();
 
     assert!(matches!(
-        add_goods(&mut conn, sale.id, ProductId(9999), 1),
+        add_goods(&mut conn, sale.id, ProductId(9999), 1, today),
         Err(SaleOpError::ProductNotFound(ProductId(9999)))
     ));
     assert!(matches!(
-        add_goods(&mut conn, sale.id, inactive, 1),
+        add_goods(&mut conn, sale.id, inactive, 1, today),
         Err(SaleOpError::ProductInactive(id)) if id == inactive
     ));
     assert!(matches!(
-        add_goods(&mut conn, sale.id, active, 0),
+        add_goods(&mut conn, sale.id, unstocked, 1, today),
+        Err(SaleOpError::ProductUnpriced(id)) if id == unstocked
+    ));
+    assert!(matches!(
+        add_goods(&mut conn, sale.id, active, 0, today),
         Err(SaleOpError::Sale(SaleError::InvalidQty))
     ));
 
-    let sale = add_goods(&mut conn, sale.id, active, 1).unwrap();
+    let sale = add_goods(&mut conn, sale.id, active, 1, today).unwrap();
     let sale = pause_sale(&mut conn, sale.id).unwrap();
     assert!(matches!(
-        add_goods(&mut conn, sale.id, active, 1),
+        add_goods(&mut conn, sale.id, active, 1, today),
         Err(SaleOpError::Sale(SaleError::Paused))
     ));
 
     let sale = cancel_sale(&mut conn, sale.id, ts(2026, 11, 24, 9, 5, 0)).unwrap();
     assert!(matches!(
-        add_goods(&mut conn, sale.id, active, 1),
+        add_goods(&mut conn, sale.id, active, 1, today),
         Err(SaleOpError::Sale(SaleError::Closed))
     ));
 }
@@ -595,25 +640,35 @@ fn add_goods_rejects_missing_or_inactive_product_zero_qty_paused_and_closed() {
 #[test]
 fn set_goods_qty_and_remove_goods_persist_and_validate() {
     let mut conn = open_in_memory().unwrap();
+    let today = date(2026, 11, 24);
     let p1 = seed_product(
         &conn,
         "Water",
-        cents("10.00"),
-        cents("15.00"),
+        pct("50"),
+        None,
         &Category::Beverage,
         ProductStatus::Active,
+    );
+    seed_batch(
+        &conn,
+        p1,
+        10,
+        10,
+        cents("10.00"),
+        None,
+        ts(2026, 11, 24, 8, 0, 0),
     );
     let p2 = seed_product(
         &conn,
         "Crackers",
-        cents("7.00"),
-        cents("10.00"),
+        pct("40"),
+        None,
         &Category::Food,
         ProductStatus::Active,
     );
 
     let sale = create_sale(&mut conn, ts(2026, 11, 24, 9, 0, 0)).unwrap();
-    let sale = add_goods(&mut conn, sale.id, p1, 2).unwrap();
+    let sale = add_goods(&mut conn, sale.id, p1, 2, today).unwrap();
 
     let updated = set_goods_qty(&mut conn, sale.id, p1, 6).unwrap();
     assert_eq!(updated.goods[0].qty, 6);
@@ -1045,8 +1100,8 @@ fn complete_sale_deducts_fefo_skips_expired_uses_expiring_today_and_undated_last
     let pid = seed_product(
         &conn,
         "Paracetamol",
-        cents("3.50"),
-        cents("5.00"),
+        pct("35"),
+        None,
         &Category::Misc,
         ProductStatus::Active,
     );
@@ -1088,7 +1143,7 @@ fn complete_sale_deducts_fefo_skips_expired_uses_expiring_today_and_undated_last
     );
 
     let sale = create_sale(&mut conn, t1).unwrap();
-    add_goods(&mut conn, sale.id, pid, 7).unwrap();
+    add_goods(&mut conn, sale.id, pid, 7, today).unwrap();
 
     let completed = complete_sale(&mut conn, sale.id, t2, today).unwrap();
     assert_eq!(completed.status, SaleStatus::Completed { completed_at: t2 });
@@ -1101,7 +1156,7 @@ fn complete_sale_deducts_fefo_skips_expired_uses_expiring_today_and_undated_last
     assert_eq!(batch_qty(&conn, b_undated), 3);
 
     // product_stock reflects updated total on_hand (10 expired + 3 undated = 13)
-    let product = get_product(&conn, pid).unwrap().unwrap();
+    let product = get_product(&conn, pid, today).unwrap().unwrap();
     assert_eq!(product.on_hand, 13);
 }
 
@@ -1116,8 +1171,8 @@ fn complete_sale_mixed_goods_and_loads_persists_completed_status_and_total() {
     let pid = seed_product(
         &conn,
         "Water",
-        cents("10.00"),
-        cents("15.00"),
+        pct("50"),
+        None,
         &Category::Beverage,
         ProductStatus::Active,
     );
@@ -1125,7 +1180,7 @@ fn complete_sale_mixed_goods_and_loads_persists_completed_status_and_total() {
     let phone = PhoneNumber::parse("09171234567").unwrap();
 
     let sale = create_sale(&mut conn, t1).unwrap();
-    let sale = add_goods(&mut conn, sale.id, pid, 2).unwrap();
+    let sale = add_goods(&mut conn, sale.id, pid, 2, today).unwrap();
     let sale = add_load(
         &mut conn,
         sale.id,
@@ -1306,16 +1361,16 @@ fn complete_sale_rolls_back_atomically_when_second_product_is_short_on_stock() {
     let p_a = seed_product(
         &conn,
         "Product A",
-        cents("10.00"),
-        cents("15.00"),
+        pct("50"),
+        None,
         &Category::Misc,
         ProductStatus::Active,
     );
     let p_b = seed_product(
         &conn,
         "Product B",
-        cents("20.00"),
-        cents("30.00"),
+        pct("50"),
+        None,
         &Category::Misc,
         ProductStatus::Active,
     );
@@ -1341,8 +1396,8 @@ fn complete_sale_rolls_back_atomically_when_second_product_is_short_on_stock() {
     let b_b_ok = seed_batch(&conn, p_b, 1, 1, cents("20.00"), Some(date(2027, 1, 1)), t1);
 
     let sale = create_sale(&mut conn, t1).unwrap();
-    add_goods(&mut conn, sale.id, p_a, 3).unwrap();
-    add_goods(&mut conn, sale.id, p_b, 2).unwrap();
+    add_goods(&mut conn, sale.id, p_a, 3, today).unwrap();
+    add_goods(&mut conn, sale.id, p_b, 2, today).unwrap();
 
     let err = complete_sale(&mut conn, sale.id, t2, today).unwrap_err();
     assert!(matches!(
@@ -1374,19 +1429,19 @@ fn complete_sale_is_final_and_blocks_subsequent_edits_or_cancel() {
     let pid = seed_product(
         &conn,
         "Water",
-        cents("10.00"),
-        cents("15.00"),
+        pct("50"),
+        None,
         &Category::Beverage,
         ProductStatus::Active,
     );
     seed_batch(&conn, pid, 5, 5, cents("10.00"), None, t1);
 
     let sale = create_sale(&mut conn, t1).unwrap();
-    add_goods(&mut conn, sale.id, pid, 1).unwrap();
+    add_goods(&mut conn, sale.id, pid, 1, today).unwrap();
     complete_sale(&mut conn, sale.id, t2, today).unwrap();
 
     assert!(matches!(
-        add_goods(&mut conn, sale.id, pid, 1),
+        add_goods(&mut conn, sale.id, pid, 1, today),
         Err(SaleOpError::Sale(SaleError::Closed))
     ));
     assert!(matches!(
@@ -1424,6 +1479,7 @@ fn complete_sale_is_final_and_blocks_subsequent_edits_or_cancel() {
 #[test]
 fn rejects_total_overflow_on_goods_and_load_without_breaking_list_sales() {
     let mut conn = open_in_memory().unwrap();
+    let today = date(2026, 11, 24);
     conn.execute(
         "UPDATE eload_markup SET rate_bp = ?1 WHERE network = ?2",
         params![MarkupRate::try_from("2").unwrap(), Network::Smart],
@@ -1433,20 +1489,29 @@ fn rejects_total_overflow_on_goods_and_load_without_breaking_list_sales() {
     let expensive = seed_product(
         &conn,
         "Expensive Item",
-        cents("400.00"),
-        cents("500.00"),
+        pct("25"),
+        None,
         &Category::Misc,
         ProductStatus::Active,
+    );
+    seed_batch(
+        &conn,
+        expensive,
+        10,
+        10,
+        cents("400.00"),
+        None,
+        ts(2026, 11, 24, 8, 0, 0),
     );
     let sale = create_sale(&mut conn, ts(2026, 11, 24, 9, 0, 0)).unwrap();
 
     // Stray barcode scan into qty box on a ₱500 item (100_000 * 50_000 > u32::MAX)
     assert!(matches!(
-        add_goods(&mut conn, sale.id, expensive, 100_000),
+        add_goods(&mut conn, sale.id, expensive, 100_000, today),
         Err(SaleOpError::Sale(SaleError::TotalOverflow))
     ));
 
-    let sale = add_goods(&mut conn, sale.id, expensive, 1).unwrap();
+    let sale = add_goods(&mut conn, sale.id, expensive, 1, today).unwrap();
     assert!(matches!(
         set_goods_qty(&mut conn, sale.id, expensive, 100_000),
         Err(SaleOpError::Sale(SaleError::TotalOverflow))
@@ -1484,16 +1549,16 @@ fn inactive_product_blocked_in_set_goods_qty_and_complete_sale_with_rollback() {
     let p_ok = seed_product(
         &conn,
         "Water",
-        cents("10.00"),
-        cents("15.00"),
+        pct("50"),
+        None,
         &Category::Beverage,
         ProductStatus::Active,
     );
     let p_recalled = seed_product(
         &conn,
         "Recalled Drug",
-        cents("20.00"),
-        cents("30.00"),
+        pct("50"),
+        None,
         &Category::Misc,
         ProductStatus::Active,
     );
@@ -1502,8 +1567,8 @@ fn inactive_product_blocked_in_set_goods_qty_and_complete_sale_with_rollback() {
     let b_recalled = seed_batch(&conn, p_recalled, 10, 10, cents("20.00"), None, t1);
 
     let sale = create_sale(&mut conn, t1).unwrap();
-    add_goods(&mut conn, sale.id, p_ok, 2).unwrap();
-    add_goods(&mut conn, sale.id, p_recalled, 1).unwrap();
+    add_goods(&mut conn, sale.id, p_ok, 2, today).unwrap();
+    add_goods(&mut conn, sale.id, p_recalled, 1, today).unwrap();
 
     // Product deactivated while sale is open
     conn.execute(
@@ -1554,13 +1619,23 @@ fn get_sale_works_inside_transaction_and_reads_consistent_wal_snapshot() {
     let mut writer = open(&path).unwrap();
     let reader = open(&path).unwrap();
 
+    let today = date(2026, 11, 24);
     let pid = seed_product(
         &writer,
         "Water",
-        cents("10.00"),
-        cents("15.00"),
+        pct("50"),
+        None,
         &Category::Beverage,
         ProductStatus::Active,
+    );
+    seed_batch(
+        &writer,
+        pid,
+        500,
+        500,
+        cents("10.00"),
+        None,
+        ts(2026, 11, 24, 8, 0, 0),
     );
 
     // Calling get_sale inside an existing transaction must succeed without nesting error
@@ -1603,7 +1678,7 @@ fn get_sale_works_inside_transaction_and_reads_consistent_wal_snapshot() {
         .unwrap();
         active_sale_id.store(s.id.0, Ordering::Release);
         thread::yield_now();
-        add_goods(&mut writer, s.id, pid, 1).unwrap();
+        add_goods(&mut writer, s.id, pid, 1, today).unwrap();
     }
     stop.store(true, Ordering::Release);
     handle.join().unwrap();

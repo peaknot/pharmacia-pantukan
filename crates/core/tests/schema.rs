@@ -16,12 +16,12 @@ fn insert_product(
     conn: &Connection,
     name: &str,
     category: CategoryKind,
-    cost_cents: i64,
-    price_cents: i64,
+    markup_bp: i64,
+    price_override_cents: Option<i64>,
 ) -> i64 {
     conn.execute(
-        "INSERT INTO product (name, category, cost_cents, price_cents) VALUES (?1, ?2, ?3, ?4)",
-        params![name, category, cost_cents, price_cents],
+        "INSERT INTO product (name, category, markup_bp, price_override_cents) VALUES (?1, ?2, ?3, ?4)",
+        params![name, category, markup_bp, price_override_cents],
     )
     .unwrap();
     conn.last_insert_rowid()
@@ -321,28 +321,37 @@ fn conversions_round_trip() {
 fn goods_checks() {
     let conn = open_in_memory().unwrap();
 
-    // Negative price
+    // Negative or out-of-range markup_bp
+    for bad_markup in [-1, 100_001] {
+        assert!(
+            conn.execute(
+                "INSERT INTO product (name, category, markup_bp) VALUES ('Bad', 'misc', ?1)",
+                params![bad_markup],
+            )
+            .is_err()
+        );
+    }
+
+    // Negative price_override_cents
     assert!(
         conn.execute(
-            "INSERT INTO product (name, category, cost_cents, price_cents) VALUES ('Bad', 'misc', 0, -1)",
+            "INSERT INTO product (name, category, markup_bp, price_override_cents) VALUES ('Bad', 'misc', 3000, -1)",
             [],
         )
         .is_err()
     );
 
-    // Negative acquisition cost
+    // Zero / low manual price override (clearance/discount) and NULL override are allowed
     assert!(
         conn.execute(
-            "INSERT INTO product (name, category, cost_cents, price_cents) VALUES ('Bad', 'misc', -1, 100)",
+            "INSERT INTO product (name, category, markup_bp, price_override_cents) VALUES ('Clearance', 'misc', 0, 300)",
             [],
         )
-        .is_err()
+        .is_ok()
     );
-
-    // Selling below cost (clearance/discount) is allowed
     assert!(
         conn.execute(
-            "INSERT INTO product (name, category, cost_cents, price_cents) VALUES ('Clearance', 'misc', 500, 300)",
+            "INSERT INTO product (name, category, markup_bp, price_override_cents) VALUES ('Free', 'misc', 100000, 0)",
             [],
         )
         .is_ok()
@@ -351,7 +360,7 @@ fn goods_checks() {
     // Unbranded medicine (brand_name = NULL, strength = NULL) is allowed
     assert!(
         conn.execute(
-            "INSERT INTO product (name, category, cost_cents, price_cents) VALUES ('Paracetamol', 'medicine', 200, 300)",
+            "INSERT INTO product (name, category, markup_bp) VALUES ('Paracetamol', 'medicine', 3500)",
             [],
         )
         .is_ok()
@@ -366,8 +375,8 @@ fn goods_checks() {
     ] {
         assert!(
             conn.execute(
-                "INSERT INTO product (name, category, brand_name, strength, cost_cents, price_cents)
-                 VALUES ('Paracetamol', 'medicine', ?1, ?2, 200, 300)",
+                "INSERT INTO product (name, category, brand_name, strength, markup_bp)
+                 VALUES ('Paracetamol', 'medicine', ?1, ?2, 3500)",
                 params![brand, strength],
             )
             .is_err()
@@ -377,16 +386,16 @@ fn goods_checks() {
     // Non-medicine product with brand_name or strength -> rejected on INSERT
     assert!(
         conn.execute(
-            "INSERT INTO product (name, category, brand_name, cost_cents, price_cents)
-             VALUES ('SkyFlakes', 'food', 'M.Y. San', 700, 1000)",
+            "INSERT INTO product (name, category, brand_name, markup_bp)
+             VALUES ('SkyFlakes', 'food', 'M.Y. San', 4000)",
             [],
         )
         .is_err()
     );
     assert!(
         conn.execute(
-            "INSERT INTO product (name, category, strength, cost_cents, price_cents)
-             VALUES ('SkyFlakes', 'food', '500 mg', 700, 1000)",
+            "INSERT INTO product (name, category, strength, markup_bp)
+             VALUES ('SkyFlakes', 'food', '500 mg', 4000)",
             [],
         )
         .is_err()
@@ -394,8 +403,8 @@ fn goods_checks() {
 
     // Updating a branded medicine to a non-medicine category without clearing brand_name -> rejected
     conn.execute(
-        "INSERT INTO product (name, category, brand_name, strength, cost_cents, price_cents)
-         VALUES ('Paracetamol', 'medicine', 'Biogesic', '500 mg', 350, 500)",
+        "INSERT INTO product (name, category, brand_name, strength, markup_bp)
+         VALUES ('Paracetamol', 'medicine', 'Biogesic', '500 mg', 3500)",
         [],
     )
     .unwrap();
@@ -408,7 +417,7 @@ fn goods_checks() {
         .is_err()
     );
 
-    let pid = insert_product(&conn, "Paracetamol", CategoryKind::Medicine, 350, 500);
+    let pid = insert_product(&conn, "Paracetamol", CategoryKind::Medicine, 3500, None);
 
     // qty_on_hand > qty_received
     assert!(
@@ -554,7 +563,7 @@ fn triggers() {
     let conn = open_in_memory().unwrap();
     let now = Utc::now();
 
-    let food_id = insert_product(&conn, "SkyFlakes", CategoryKind::Food, 700, 1000);
+    let food_id = insert_product(&conn, "SkyFlakes", CategoryKind::Food, 4000, None);
 
     // Globe promo on a Smart line -> rejected
     conn.execute(
@@ -663,7 +672,7 @@ fn views() {
     let now = Utc::now();
 
     // product_stock view: sold-out earlier batch + two batches with stock (5 + 3)
-    let pid = insert_product(&conn, "Biogesic", CategoryKind::Medicine, 350, 500);
+    let pid = insert_product(&conn, "Biogesic", CategoryKind::Medicine, 3500, None);
     conn.execute(
         "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
          VALUES (?1, 10, 0, 3200, 320, '2026-12-01', ?2)",
@@ -770,7 +779,7 @@ fn views() {
 fn sale_line_unique_and_safety_triggers() {
     let conn = open_in_memory().unwrap();
     let now = Utc::now();
-    let pid = insert_product(&conn, "Paracetamol", CategoryKind::Medicine, 350, 500);
+    let pid = insert_product(&conn, "Paracetamol", CategoryKind::Medicine, 3500, None);
 
     // Duplicate (sale_id, product_id) in goods_line -> rejected
     let dup_sale = insert_sale(&conn, "ongoing", None);
@@ -958,7 +967,7 @@ fn sale_line_unique_and_safety_triggers() {
     );
 
     // Reparenting an open sale's goods_line (with a distinct product) or eload_line into a completed sale -> rejected
-    let pid2 = insert_product(&conn, "Ibuprofen", CategoryKind::Medicine, 400, 600);
+    let pid2 = insert_product(&conn, "Ibuprofen", CategoryKind::Medicine, 4000, None);
     let open_donor = insert_sale(&conn, "ongoing", None);
     conn.execute(
         "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)

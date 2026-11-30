@@ -4,8 +4,8 @@ use pharmacia_core::db::operations::get::get_product;
 use pharmacia_core::db::operations::list::list_products;
 use pharmacia_core::db::sql_types::category_to_sql;
 use pharmacia_core::model::{
-    Category, CategoryKind, Drug, ExpiryFilter, PriceCents, Product, ProductFilter, ProductId,
-    ProductSortBy, ProductStatus, ProductWithStock, SortDir,
+    Category, CategoryKind, Drug, ExpiryFilter, MarkupRate, PriceCents, Product, ProductFilter,
+    ProductId, ProductSortBy, ProductStatus, ProductWithStock, SortDir,
 };
 use rusqlite::{Connection, params};
 
@@ -17,20 +17,28 @@ fn cents(s: &str) -> PriceCents {
     PriceCents::try_from(s).unwrap()
 }
 
+fn pct(s: &str) -> MarkupRate {
+    MarkupRate::try_from(s).unwrap()
+}
+
+fn today_ref() -> NaiveDate {
+    date(2026, 11, 25)
+}
+
 fn insert_product(
     conn: &Connection,
     name: &str,
     size: Option<&str>,
-    cost: PriceCents,
-    price: PriceCents,
+    markup: MarkupRate,
+    price_override: Option<PriceCents>,
     category: &Category,
     status: ProductStatus,
 ) -> ProductId {
     let (kind, brand_name, strength) = category_to_sql(category);
     conn.execute(
-        "INSERT INTO product (name, category, brand_name, strength, size, cost_cents, price_cents, status)
+        "INSERT INTO product (name, category, brand_name, strength, size, markup_bp, price_override_cents, status)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![name, kind, brand_name, strength, size, cost, price, status],
+        params![name, kind, brand_name, strength, size, markup, price_override, status],
     )
     .unwrap();
     ProductId(conn.last_insert_rowid())
@@ -75,8 +83,8 @@ fn seed_catalog(conn: &Connection) -> CatalogIds {
         conn,
         "Paracetamol",
         Some("10s"),
-        cents("3.50"),
-        cents("5.00"),
+        pct("35"),
+        None,
         &Category::Medicine(Drug {
             brand_name: Some("Biogesic".into()),
             strength: Some("500 mg tab".into()),
@@ -105,8 +113,8 @@ fn seed_catalog(conn: &Connection) -> CatalogIds {
         conn,
         "amoxicillin",
         None,
-        cents("7.00"),
-        cents("10.00"),
+        pct("40"),
+        None,
         &Category::Medicine(Drug {
             brand_name: Some("Amoxil".into()),
             strength: Some("250 mg cap".into()),
@@ -119,8 +127,8 @@ fn seed_catalog(conn: &Connection) -> CatalogIds {
         conn,
         "SkyFlakes Crackers",
         Some("25g"),
-        cents("7.00"),
-        cents("10.00"),
+        pct("40"),
+        None,
         &Category::Food,
         ProductStatus::Active,
     );
@@ -137,8 +145,8 @@ fn seed_catalog(conn: &Connection) -> CatalogIds {
         conn,
         "Herbal Shampoo",
         Some("200 ml"),
-        cents("80.00"),
-        cents("120.00"),
+        pct("50"),
+        None,
         &Category::Cosmetics,
         ProductStatus::Active,
     );
@@ -148,8 +156,8 @@ fn seed_catalog(conn: &Connection) -> CatalogIds {
         conn,
         "Mineral Water",
         Some("500 ml"),
-        cents("10.00"),
-        cents("15.00"),
+        pct("50"),
+        None,
         &Category::Beverage,
         ProductStatus::Active,
     );
@@ -158,8 +166,8 @@ fn seed_catalog(conn: &Connection) -> CatalogIds {
         conn,
         "Cotton Bandage",
         None,
-        cents("20.00"),
-        cents("35.00"),
+        pct("75"),
+        None,
         &Category::Misc,
         ProductStatus::Inactive,
     );
@@ -190,39 +198,44 @@ fn ids_of(items: &[ProductWithStock]) -> Vec<ProductId> {
 fn get_product_returns_medicine_non_medicine_and_none() {
     let conn = open_in_memory().unwrap();
     let ids = seed_catalog(&conn);
+    let today = today_ref();
 
     assert_eq!(
-        get_product(&conn, ids.biogesic).unwrap(),
+        get_product(&conn, ids.biogesic, today).unwrap(),
         Some(ProductWithStock {
             product: Product {
                 id: ids.biogesic,
                 name: "Paracetamol".into(),
                 size: Some("10s".into()),
-                cost: cents("3.50"),
-                price: cents("5.00"),
+                markup: pct("35"),
+                price_override: None,
                 category: Category::Medicine(Drug {
                     brand_name: Some("Biogesic".into()),
                     strength: Some("500 mg tab".into()),
                 }),
                 status: ProductStatus::Active,
             },
+            unit_cost: Some(cents("3.60")),
+            price: Some(cents("5.00")),
             on_hand: 20,
             next_expiry: Some(date(2026, 12, 1)),
         })
     );
 
     assert_eq!(
-        get_product(&conn, ids.water).unwrap(),
+        get_product(&conn, ids.water, today).unwrap(),
         Some(ProductWithStock {
             product: Product {
                 id: ids.water,
                 name: "Mineral Water".into(),
                 size: Some("500 ml".into()),
-                cost: cents("10.00"),
-                price: cents("15.00"),
+                markup: pct("50"),
+                price_override: None,
                 category: Category::Beverage,
                 status: ProductStatus::Active,
             },
+            unit_cost: None,
+            price: None,
             on_hand: 0,
             next_expiry: None,
         })
@@ -230,7 +243,7 @@ fn get_product_returns_medicine_non_medicine_and_none() {
 
     // Direct lookup by ID returns inactive products as well.
     assert_eq!(
-        get_product(&conn, ids.bandage)
+        get_product(&conn, ids.bandage, today)
             .unwrap()
             .unwrap()
             .product
@@ -238,18 +251,19 @@ fn get_product_returns_medicine_non_medicine_and_none() {
         ProductStatus::Inactive
     );
 
-    assert_eq!(get_product(&conn, ProductId(9999)).unwrap(), None);
+    assert_eq!(get_product(&conn, ProductId(9999), today).unwrap(), None);
 }
 
 #[test]
 fn unbranded_medicine_loads_without_brand_or_strength() {
     let conn = open_in_memory().unwrap();
+    let today = today_ref();
     let pid = insert_product(
         &conn,
         "Ibuprofen tab",
         None,
-        cents("4.00"),
-        cents("6.00"),
+        pct("50"),
+        None,
         &Category::Medicine(Drug {
             brand_name: None,
             strength: None,
@@ -262,21 +276,23 @@ fn unbranded_medicine_loads_without_brand_or_strength() {
             id: pid,
             name: "Ibuprofen tab".into(),
             size: None,
-            cost: cents("4.00"),
-            price: cents("6.00"),
+            markup: pct("50"),
+            price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: None,
                 strength: None,
             }),
             status: ProductStatus::Active,
         },
+        unit_cost: None,
+        price: None,
         on_hand: 0,
         next_expiry: None,
     };
 
-    assert_eq!(get_product(&conn, pid).unwrap(), Some(expected.clone()));
+    assert_eq!(get_product(&conn, pid, today).unwrap(), Some(expected.clone()));
     assert_eq!(
-        list_products(&conn, &ProductFilter::default()).unwrap(),
+        list_products(&conn, &ProductFilter::default(), today).unwrap(),
         vec![expected]
     );
 }
@@ -284,13 +300,14 @@ fn unbranded_medicine_loads_without_brand_or_strength() {
 #[test]
 fn list_products_default_returns_active_sorted_by_name_nocase() {
     let conn = open_in_memory().unwrap();
+    let today = today_ref();
     assert_eq!(
-        list_products(&conn, &ProductFilter::default()).unwrap(),
+        list_products(&conn, &ProductFilter::default(), today).unwrap(),
         vec![]
     );
 
     let ids = seed_catalog(&conn);
-    let results = list_products(&conn, &ProductFilter::default()).unwrap();
+    let results = list_products(&conn, &ProductFilter::default(), today).unwrap();
 
     assert_eq!(
         ids_of(&results),
@@ -308,6 +325,7 @@ fn list_products_default_returns_active_sorted_by_name_nocase() {
 fn text_search_matches_name_generic_brand_case_insensitively() {
     let conn = open_in_memory().unwrap();
     let ids = seed_catalog(&conn);
+    let today = today_ref();
 
     // Generic name (stored in product.name)
     let by_generic = list_products(
@@ -316,6 +334,7 @@ fn text_search_matches_name_generic_brand_case_insensitively() {
             query: Some("PARACET".into()),
             ..Default::default()
         },
+        today,
     )
     .unwrap();
     assert_eq!(ids_of(&by_generic), vec![ids.biogesic]);
@@ -327,6 +346,7 @@ fn text_search_matches_name_generic_brand_case_insensitively() {
             query: Some("amoxil".into()),
             ..Default::default()
         },
+        today,
     )
     .unwrap();
     assert_eq!(ids_of(&by_brand), vec![ids.amox]);
@@ -338,6 +358,7 @@ fn text_search_matches_name_generic_brand_case_insensitively() {
             query: Some("crackers".into()),
             ..Default::default()
         },
+        today,
     )
     .unwrap();
     assert_eq!(ids_of(&by_name), vec![ids.skyflakes]);
@@ -349,6 +370,7 @@ fn text_search_matches_name_generic_brand_case_insensitively() {
             query: Some("does-not-exist".into()),
             ..Default::default()
         },
+        today,
     )
     .unwrap();
     assert!(empty.is_empty());
@@ -360,6 +382,7 @@ fn text_search_matches_name_generic_brand_case_insensitively() {
             query: Some("bandage".into()),
             ..Default::default()
         },
+        today,
     )
     .unwrap();
     assert!(inactive_default.is_empty());
@@ -371,6 +394,7 @@ fn text_search_matches_name_generic_brand_case_insensitively() {
             status: None,
             ..Default::default()
         },
+        today,
     )
     .unwrap();
     assert_eq!(ids_of(&inactive_all), vec![ids.bandage]);
@@ -380,6 +404,7 @@ fn text_search_matches_name_generic_brand_case_insensitively() {
 fn text_search_matches_strength_size_and_multi_word_queries() {
     let conn = open_in_memory().unwrap();
     let ids = seed_catalog(&conn);
+    let today = today_ref();
 
     // Generic name + strength across separate columns
     assert_eq!(
@@ -389,7 +414,8 @@ fn text_search_matches_strength_size_and_multi_word_queries() {
                 &ProductFilter {
                     query: Some("paracetamol 500".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -404,7 +430,8 @@ fn text_search_matches_strength_size_and_multi_word_queries() {
                 &ProductFilter {
                     query: Some("amoxicillin 250".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -419,7 +446,8 @@ fn text_search_matches_strength_size_and_multi_word_queries() {
                 &ProductFilter {
                     query: Some("paracetamol tab".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -434,7 +462,8 @@ fn text_search_matches_strength_size_and_multi_word_queries() {
                 &ProductFilter {
                     query: Some("biogesic   tab".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -449,7 +478,8 @@ fn text_search_matches_strength_size_and_multi_word_queries() {
                 &ProductFilter {
                     query: Some("water 500 ml".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -464,7 +494,8 @@ fn text_search_matches_strength_size_and_multi_word_queries() {
                 &ProductFilter {
                     query: Some("500 mg".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -477,7 +508,8 @@ fn text_search_matches_strength_size_and_multi_word_queries() {
                 &ProductFilter {
                     query: Some("200 ml".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -491,7 +523,8 @@ fn text_search_matches_strength_size_and_multi_word_queries() {
             &ProductFilter {
                 query: Some("paracetamol 250".into()),
                 ..Default::default()
-            }
+            },
+            today,
         )
         .unwrap()
         .is_empty()
@@ -501,13 +534,14 @@ fn text_search_matches_strength_size_and_multi_word_queries() {
 #[test]
 fn text_search_handles_wildcards_and_blank_query() {
     let conn = open_in_memory().unwrap();
+    let today = today_ref();
 
     let alcohol_pct = insert_product(
         &conn,
         "Alcohol 70% Solution",
         None,
-        cents("40.00"),
-        cents("55.00"),
+        pct("35"),
+        None,
         &Category::Misc,
         ProductStatus::Active,
     );
@@ -515,8 +549,8 @@ fn text_search_handles_wildcards_and_blank_query() {
         &conn,
         "Alcohol 700 ml",
         None,
-        cents("40.00"),
-        cents("55.00"),
+        pct("35"),
+        None,
         &Category::Misc,
         ProductStatus::Active,
     );
@@ -524,8 +558,8 @@ fn text_search_handles_wildcards_and_blank_query() {
         &conn,
         "Vitamin_C Drops",
         None,
-        cents("60.00"),
-        cents("85.00"),
+        pct("40"),
+        None,
         &Category::Misc,
         ProductStatus::Active,
     );
@@ -533,8 +567,8 @@ fn text_search_handles_wildcards_and_blank_query() {
         &conn,
         "VitaminXC Drops",
         None,
-        cents("60.00"),
-        cents("85.00"),
+        pct("40"),
+        None,
         &Category::Misc,
         ProductStatus::Active,
     );
@@ -542,8 +576,8 @@ fn text_search_handles_wildcards_and_blank_query() {
         &conn,
         r"Path\Slash Item",
         None,
-        cents("10.00"),
-        cents("15.00"),
+        pct("50"),
+        None,
         &Category::Misc,
         ProductStatus::Active,
     );
@@ -555,7 +589,8 @@ fn text_search_handles_wildcards_and_blank_query() {
                 &ProductFilter {
                     query: Some("70%".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -569,7 +604,8 @@ fn text_search_handles_wildcards_and_blank_query() {
                 &ProductFilter {
                     query: Some("Vitamin_C".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -583,20 +619,22 @@ fn text_search_handles_wildcards_and_blank_query() {
                 &ProductFilter {
                     query: Some(r"Path\Slash".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
         vec![slash_item]
     );
 
-    let unfiltered = list_products(&conn, &ProductFilter::default()).unwrap();
+    let unfiltered = list_products(&conn, &ProductFilter::default(), today).unwrap();
     let blank_query = list_products(
         &conn,
         &ProductFilter {
             query: Some("   \t\n  ".into()),
             ..Default::default()
         },
+        today,
     )
     .unwrap();
     assert_eq!(blank_query, unfiltered);
@@ -606,6 +644,7 @@ fn text_search_handles_wildcards_and_blank_query() {
 fn filters_by_category_and_status() {
     let conn = open_in_memory().unwrap();
     let ids = seed_catalog(&conn);
+    let today = today_ref();
 
     assert_eq!(
         ids_of(
@@ -614,7 +653,8 @@ fn filters_by_category_and_status() {
                 &ProductFilter {
                     category: Some(CategoryKind::Medicine),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -628,7 +668,8 @@ fn filters_by_category_and_status() {
                 &ProductFilter {
                     category: Some(CategoryKind::Food),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -641,7 +682,8 @@ fn filters_by_category_and_status() {
             &ProductFilter {
                 category: Some(CategoryKind::Misc),
                 ..Default::default()
-            }
+            },
+            today,
         )
         .unwrap()
         .is_empty()
@@ -655,7 +697,8 @@ fn filters_by_category_and_status() {
                     category: Some(CategoryKind::Misc),
                     status: Some(ProductStatus::Inactive),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -669,7 +712,8 @@ fn filters_by_category_and_status() {
                 &ProductFilter {
                     status: None,
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -688,8 +732,9 @@ fn filters_by_category_and_status() {
 fn stock_and_price_bounds_and_inverted_ranges() {
     let conn = open_in_memory().unwrap();
     let ids = seed_catalog(&conn);
+    let today = today_ref();
 
-    // Inclusive price range [10.00, 15.00]
+    // Inclusive price range [10.00, 15.00] excludes unstocked un-overridden `water` (price: None)
     assert_eq!(
         ids_of(
             &list_products(
@@ -698,11 +743,12 @@ fn stock_and_price_bounds_and_inverted_ranges() {
                     min_price: Some(cents("10.00")),
                     max_price: Some(cents("15.00")),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
-        vec![ids.amox, ids.water, ids.skyflakes]
+        vec![ids.amox, ids.skyflakes]
     );
 
     // Single price bounds
@@ -713,7 +759,8 @@ fn stock_and_price_bounds_and_inverted_ranges() {
                 &ProductFilter {
                     min_price: Some(cents("120.00")),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -726,7 +773,8 @@ fn stock_and_price_bounds_and_inverted_ranges() {
                 &ProductFilter {
                     max_price: Some(cents("5.00")),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -741,7 +789,8 @@ fn stock_and_price_bounds_and_inverted_ranges() {
                 min_price: Some(cents("50.00")),
                 max_price: Some(cents("10.00")),
                 ..Default::default()
-            }
+            },
+            today,
         )
         .unwrap()
         .is_empty()
@@ -756,7 +805,8 @@ fn stock_and_price_bounds_and_inverted_ranges() {
                     min_stock: Some(6),
                     max_stock: Some(15),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -771,7 +821,8 @@ fn stock_and_price_bounds_and_inverted_ranges() {
                 &ProductFilter {
                     max_stock: Some(0),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -784,7 +835,8 @@ fn stock_and_price_bounds_and_inverted_ranges() {
                 &ProductFilter {
                     min_stock: Some(1),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -799,10 +851,37 @@ fn stock_and_price_bounds_and_inverted_ranges() {
                 min_stock: Some(10),
                 max_stock: Some(5),
                 ..Default::default()
-            }
+            },
+            today,
         )
         .unwrap()
         .is_empty()
+    );
+
+    // 0-batch product with manual price_override IS included in price bounds
+    let overridden_zero_stock = insert_product(
+        &conn,
+        "Soda",
+        Some("330 ml"),
+        pct("30"),
+        Some(cents("15.00")),
+        &Category::Beverage,
+        ProductStatus::Active,
+    );
+    assert_eq!(
+        ids_of(
+            &list_products(
+                &conn,
+                &ProductFilter {
+                    min_price: Some(cents("10.00")),
+                    max_price: Some(cents("15.00")),
+                    ..Default::default()
+                },
+                today,
+            )
+            .unwrap()
+        ),
+        vec![ids.amox, ids.skyflakes, overridden_zero_stock]
     );
 }
 
@@ -810,6 +889,7 @@ fn stock_and_price_bounds_and_inverted_ranges() {
 fn expiry_filters_cover_all_four_modes() {
     let conn = open_in_memory().unwrap();
     let ids = seed_catalog(&conn);
+    let today = today_ref();
 
     // Strictly before 2026-12-01 -> amox (2026-10-01); excludes biogesic (2026-12-01) and None
     assert_eq!(
@@ -821,7 +901,8 @@ fn expiry_filters_cover_all_four_modes() {
                         as_of: date(2026, 12, 1),
                     }),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -838,7 +919,8 @@ fn expiry_filters_cover_all_four_modes() {
                         cutoff: date(2026, 12, 1),
                     }),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -856,7 +938,8 @@ fn expiry_filters_cover_all_four_modes() {
                         to: date(2027, 2, 15),
                     }),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -873,7 +956,8 @@ fn expiry_filters_cover_all_four_modes() {
                     to: date(2026, 12, 1),
                 }),
                 ..Default::default()
-            }
+            },
+            today,
         )
         .unwrap()
         .is_empty()
@@ -887,7 +971,8 @@ fn expiry_filters_cover_all_four_modes() {
                 &ProductFilter {
                     expiry: Some(ExpiryFilter::NoExpiry),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -899,14 +984,15 @@ fn expiry_filters_cover_all_four_modes() {
 fn expiry_filters_ignore_sold_out_batches() {
     let conn = open_in_memory().unwrap();
     let ids = seed_catalog(&conn);
+    let today = today_ref();
 
     // Add a product whose ONLY batch is sold-out and expired
     let sold_out_med = insert_product(
         &conn,
         "Cetirizine",
         None,
-        cents("5.00"),
-        cents("8.00"),
+        pct("60"),
+        None,
         &Category::Medicine(Drug {
             brand_name: None,
             strength: Some("10 mg".into()),
@@ -932,7 +1018,8 @@ fn expiry_filters_ignore_sold_out_batches() {
                     as_of: date(2026, 6, 1),
                 }),
                 ..Default::default()
-            }
+            },
+            today,
         )
         .unwrap()
         .is_empty()
@@ -945,7 +1032,8 @@ fn expiry_filters_ignore_sold_out_batches() {
                     cutoff: date(2026, 6, 1),
                 }),
                 ..Default::default()
-            }
+            },
+            today,
         )
         .unwrap()
         .is_empty()
@@ -960,7 +1048,8 @@ fn expiry_filters_ignore_sold_out_batches() {
                     max_stock: Some(0),
                     expiry: Some(ExpiryFilter::NoExpiry),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -972,6 +1061,7 @@ fn expiry_filters_ignore_sold_out_batches() {
 fn sorting_covers_all_fields_directions_and_nulls_last() {
     let conn = open_in_memory().unwrap();
     let ids = seed_catalog(&conn);
+    let today = today_ref();
 
     // Name Asc / Desc (case-insensitive)
     assert_eq!(
@@ -982,7 +1072,8 @@ fn sorting_covers_all_fields_directions_and_nulls_last() {
                     sort_by: ProductSortBy::Name,
                     sort_dir: SortDir::Asc,
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1002,7 +1093,8 @@ fn sorting_covers_all_fields_directions_and_nulls_last() {
                     sort_by: ProductSortBy::Name,
                     sort_dir: SortDir::Desc,
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1015,7 +1107,8 @@ fn sorting_covers_all_fields_directions_and_nulls_last() {
         ]
     );
 
-    // Price Asc / Desc (tie at ₱10.00 breaks by name ASC: amox before skyflakes)
+    // Price Asc / Desc — unpriced `water` (None) sorts last in both directions;
+    // tie at ₱10.00 breaks by name ASC: amox before skyflakes.
     assert_eq!(
         ids_of(
             &list_products(
@@ -1024,7 +1117,8 @@ fn sorting_covers_all_fields_directions_and_nulls_last() {
                     sort_by: ProductSortBy::Price,
                     sort_dir: SortDir::Asc,
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1032,8 +1126,8 @@ fn sorting_covers_all_fields_directions_and_nulls_last() {
             ids.biogesic,
             ids.amox,
             ids.skyflakes,
-            ids.water,
-            ids.shampoo
+            ids.shampoo,
+            ids.water
         ]
     );
     assert_eq!(
@@ -1044,16 +1138,17 @@ fn sorting_covers_all_fields_directions_and_nulls_last() {
                     sort_by: ProductSortBy::Price,
                     sort_dir: SortDir::Desc,
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
         vec![
             ids.shampoo,
-            ids.water,
             ids.amox,
             ids.skyflakes,
-            ids.biogesic
+            ids.biogesic,
+            ids.water
         ]
     );
 
@@ -1066,7 +1161,8 @@ fn sorting_covers_all_fields_directions_and_nulls_last() {
                     sort_by: ProductSortBy::Stock,
                     sort_dir: SortDir::Asc,
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1086,7 +1182,8 @@ fn sorting_covers_all_fields_directions_and_nulls_last() {
                     sort_by: ProductSortBy::Stock,
                     sort_dir: SortDir::Desc,
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1108,7 +1205,8 @@ fn sorting_covers_all_fields_directions_and_nulls_last() {
                     sort_by: ProductSortBy::NextExpiry,
                     sort_dir: SortDir::Asc,
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1128,7 +1226,8 @@ fn sorting_covers_all_fields_directions_and_nulls_last() {
                     sort_by: ProductSortBy::NextExpiry,
                     sort_dir: SortDir::Desc,
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1145,14 +1244,15 @@ fn sorting_covers_all_fields_directions_and_nulls_last() {
 #[test]
 fn sorting_breaks_same_generic_ties_by_brand_name() {
     let conn = open_in_memory().unwrap();
+    let today = today_ref();
 
     // Insert in reverse brand order (Tempra -> Biogesic -> unbranded) so id order differs.
     let tempra = insert_product(
         &conn,
         "Paracetamol",
         None,
-        cents("5.00"),
-        cents("8.00"),
+        pct("60"),
+        Some(cents("8.00")),
         &Category::Medicine(Drug {
             brand_name: Some("Tempra".into()),
             strength: Some("250 mg/5 mL".into()),
@@ -1163,8 +1263,8 @@ fn sorting_breaks_same_generic_ties_by_brand_name() {
         &conn,
         "Paracetamol",
         None,
-        cents("5.00"),
-        cents("8.00"),
+        pct("60"),
+        Some(cents("8.00")),
         &Category::Medicine(Drug {
             brand_name: Some("biogesic".into()),
             strength: Some("500 mg tab".into()),
@@ -1175,8 +1275,8 @@ fn sorting_breaks_same_generic_ties_by_brand_name() {
         &conn,
         "Paracetamol",
         None,
-        cents("5.00"),
-        cents("8.00"),
+        pct("60"),
+        Some(cents("8.00")),
         &Category::Medicine(Drug {
             brand_name: None,
             strength: Some("500 mg tab".into()),
@@ -1193,7 +1293,8 @@ fn sorting_breaks_same_generic_ties_by_brand_name() {
                     sort_by: ProductSortBy::Name,
                     sort_dir: SortDir::Asc,
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1209,7 +1310,8 @@ fn sorting_breaks_same_generic_ties_by_brand_name() {
                     sort_by: ProductSortBy::Name,
                     sort_dir: SortDir::Desc,
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1225,7 +1327,8 @@ fn sorting_breaks_same_generic_ties_by_brand_name() {
                     sort_by: ProductSortBy::Price,
                     sort_dir: SortDir::Asc,
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1236,13 +1339,14 @@ fn sorting_breaks_same_generic_ties_by_brand_name() {
 #[test]
 fn search_distinguishes_same_generic_brands_and_strengths() {
     let conn = open_in_memory().unwrap();
+    let today = today_ref();
 
     let tempra = insert_product(
         &conn,
         "Paracetamol",
         None,
-        cents("5.00"),
-        cents("8.00"),
+        pct("60"),
+        None,
         &Category::Medicine(Drug {
             brand_name: Some("Tempra".into()),
             strength: Some("250 mg/5 mL".into()),
@@ -1253,8 +1357,8 @@ fn search_distinguishes_same_generic_brands_and_strengths() {
         &conn,
         "Paracetamol",
         None,
-        cents("5.00"),
-        cents("8.00"),
+        pct("60"),
+        None,
         &Category::Medicine(Drug {
             brand_name: Some("Biogesic".into()),
             strength: Some("500 mg tab".into()),
@@ -1265,8 +1369,8 @@ fn search_distinguishes_same_generic_brands_and_strengths() {
         &conn,
         "Paracetamol",
         None,
-        cents("4.00"),
-        cents("6.00"),
+        pct("50"),
+        None,
         &Category::Medicine(Drug {
             brand_name: None,
             strength: Some("500 mg tab".into()),
@@ -1281,7 +1385,8 @@ fn search_distinguishes_same_generic_brands_and_strengths() {
                 &ProductFilter {
                     query: Some("tempra".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1295,7 +1400,8 @@ fn search_distinguishes_same_generic_brands_and_strengths() {
                 &ProductFilter {
                     query: Some("paracetamol".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1309,7 +1415,8 @@ fn search_distinguishes_same_generic_brands_and_strengths() {
                 &ProductFilter {
                     query: Some("paracetamol 500".into()),
                     ..Default::default()
-                }
+                },
+                today,
             )
             .unwrap()
         ),
@@ -1321,6 +1428,7 @@ fn search_distinguishes_same_generic_brands_and_strengths() {
 fn combined_pos_and_inventory_filters() {
     let conn = open_in_memory().unwrap();
     let ids = seed_catalog(&conn);
+    let today = today_ref();
 
     // POS checkout search: active medicines matching "paracetamol" with stock > 0
     let pos_results = list_products(
@@ -1331,6 +1439,7 @@ fn combined_pos_and_inventory_filters() {
             min_stock: Some(1),
             ..Default::default()
         },
+        today,
     )
     .unwrap();
     assert_eq!(ids_of(&pos_results), vec![ids.biogesic]);
@@ -1348,10 +1457,43 @@ fn combined_pos_and_inventory_filters() {
             sort_dir: SortDir::Asc,
             ..Default::default()
         },
+        today,
     )
     .unwrap();
     assert_eq!(
         ids_of(&alert_results),
         vec![ids.amox, ids.bandage, ids.biogesic]
     );
+}
+
+#[test]
+fn advancing_today_past_expensive_batch_expiry_updates_derived_cost_and_price() {
+    let conn = open_in_memory().unwrap();
+    let pid = insert_product(
+        &conn,
+        "Paracetamol",
+        Some("10s"),
+        pct("35"),
+        None,
+        &Category::Medicine(Drug {
+            brand_name: Some("Biogesic".into()),
+            strength: Some("500 mg".into()),
+        }),
+        ProductStatus::Active,
+    );
+    insert_batch(&conn, pid, 10, 5, cents("7.00"), Some(date(2026, 11, 26)));
+    insert_batch(&conn, pid, 10, 10, cents("3.50"), Some(date(2027, 6, 1)));
+
+    let on_expiry = get_product(&conn, pid, date(2026, 11, 26))
+        .unwrap()
+        .unwrap();
+    assert_eq!(on_expiry.unit_cost, Some(cents("7.00")));
+    assert_eq!(on_expiry.price, Some(cents("10.00")));
+
+    // Next day, with zero DB writes, the expired ₱7.00 batch is skipped for ₱3.50.
+    let day_after = get_product(&conn, pid, date(2026, 11, 27))
+        .unwrap()
+        .unwrap();
+    assert_eq!(day_after.unit_cost, Some(cents("3.50")));
+    assert_eq!(day_after.price, Some(cents("5.00")));
 }

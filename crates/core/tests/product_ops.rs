@@ -8,8 +8,8 @@ use pharmacia_core::db::operations::sale::{add_goods, complete_sale, create_sale
 use pharmacia_core::logic::product::ProductError;
 use pharmacia_core::logic::stock::StockError;
 use pharmacia_core::model::{
-    Category, Drug, NewProduct, NewStockBatch, PriceCents, Product, ProductFilter, ProductId,
-    ProductStatus, ProductWithStock, StockBatch,
+    Category, Drug, MarkupRate, NewProduct, NewStockBatch, PriceCents, Product, ProductFilter,
+    ProductId, ProductStatus, ProductWithStock, StockBatch,
 };
 
 fn date(y: i32, m: u32, d: u32) -> NaiveDate {
@@ -28,17 +28,22 @@ fn cents(s: &str) -> PriceCents {
     PriceCents::try_from(s).unwrap()
 }
 
+fn pct(s: &str) -> MarkupRate {
+    MarkupRate::try_from(s).unwrap()
+}
+
 #[test]
 fn create_and_get_medicine_and_retail_products_trims_and_starts_with_zero_stock() {
     let mut conn = open_in_memory().unwrap();
+    let today = date(2026, 11, 26);
 
     let med = create_product(
         &mut conn,
         NewProduct {
             name: "  Paracetamol ".into(),
             size: Some(" 10s ".into()),
-            cost: cents("3.50"),
-            price: cents("5.00"),
+            markup: pct("35"),
+            price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some(" Biogesic ".into()),
                 strength: Some("\t500 mg ".into()),
@@ -58,9 +63,11 @@ fn create_and_get_medicine_and_retail_products_trims_and_starts_with_zero_stock(
         })
     );
     assert_eq!(
-        get_product(&conn, med.id).unwrap(),
+        get_product(&conn, med.id, today).unwrap(),
         Some(ProductWithStock {
             product: med.clone(),
+            unit_cost: None,
+            price: None,
             on_hand: 0,
             next_expiry: None,
         })
@@ -71,8 +78,8 @@ fn create_and_get_medicine_and_retail_products_trims_and_starts_with_zero_stock(
         NewProduct {
             name: "Ibuprofen".into(),
             size: None,
-            cost: cents("6.00"),
-            price: cents("4.50"), // clearance below cost is valid
+            markup: pct("30"),
+            price_override: Some(cents("4.50")), // manual override works even with 0 stock
             category: Category::Medicine(Drug {
                 brand_name: None,
                 strength: None,
@@ -82,9 +89,11 @@ fn create_and_get_medicine_and_retail_products_trims_and_starts_with_zero_stock(
     )
     .unwrap();
     assert_eq!(
-        get_product(&conn, unbranded.id).unwrap(),
+        get_product(&conn, unbranded.id, today).unwrap(),
         Some(ProductWithStock {
             product: unbranded,
+            unit_cost: None,
+            price: Some(cents("4.50")),
             on_hand: 0,
             next_expiry: None,
         })
@@ -94,14 +103,15 @@ fn create_and_get_medicine_and_retail_products_trims_and_starts_with_zero_stock(
 #[test]
 fn update_product_modifies_fields_status_and_switches_categories_both_ways() {
     let mut conn = open_in_memory().unwrap();
+    let today = date(2026, 11, 26);
 
     let created = create_product(
         &mut conn,
         NewProduct {
             name: "Vitamin C".into(),
             size: Some("30 ml".into()),
-            cost: cents("40.00"),
-            price: cents("55.00"),
+            markup: pct("35"),
+            price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("Ceelin".into()),
                 strength: Some("100 mg/5 ml".into()),
@@ -118,8 +128,8 @@ fn update_product_modifies_fields_status_and_switches_categories_both_ways() {
             id: created.id,
             name: "  Orange Gummies ".into(),
             size: None,
-            cost: cents("25.00"),
-            price: cents("35.00"),
+            markup: pct("40"),
+            price_override: Some(cents("35.00")),
             category: Category::Food,
             status: ProductStatus::Inactive,
         },
@@ -131,14 +141,16 @@ fn update_product_modifies_fields_status_and_switches_categories_both_ways() {
     assert_eq!(updated_food.category, Category::Food);
     assert_eq!(updated_food.status, ProductStatus::Inactive);
     assert_eq!(
-        get_product(&conn, created.id).unwrap(),
+        get_product(&conn, created.id, today).unwrap(),
         Some(ProductWithStock {
             product: updated_food.clone(),
+            unit_cost: None,
+            price: Some(cents("35.00")),
             on_hand: 0,
             next_expiry: None,
         })
     );
-    assert!(list_products(&conn, &ProductFilter::default()).unwrap().is_empty());
+    assert!(list_products(&conn, &ProductFilter::default(), today).unwrap().is_empty());
 
     // Food -> Medicine + Active restores visibility.
     let updated_med = update_product(
@@ -147,8 +159,8 @@ fn update_product_modifies_fields_status_and_switches_categories_both_ways() {
             id: created.id,
             name: "Ascorbic Acid".into(),
             size: Some("100s".into()),
-            cost: cents("120.00"),
-            price: cents("180.00"),
+            markup: pct("50"),
+            price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("Poten-Cee".into()),
                 strength: Some("500 mg".into()),
@@ -159,9 +171,11 @@ fn update_product_modifies_fields_status_and_switches_categories_both_ways() {
     .unwrap();
 
     assert_eq!(
-        list_products(&conn, &ProductFilter::default()).unwrap(),
+        list_products(&conn, &ProductFilter::default(), today).unwrap(),
         vec![ProductWithStock {
             product: updated_med,
+            unit_cost: None,
+            price: None,
             on_hand: 0,
             next_expiry: None,
         }]
@@ -178,8 +192,8 @@ fn receive_stock_batch_updates_product_stock_and_orders_batches_fefo_then_deplet
         NewProduct {
             name: "Amoxicillin".into(),
             size: None,
-            cost: cents("7.00"),
-            price: cents("10.00"),
+            markup: pct("30"),
+            price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("Amoxil".into()),
                 strength: Some("500 mg".into()),
@@ -239,18 +253,22 @@ fn receive_stock_batch_updates_product_stock_and_orders_batches_fefo_then_deplet
 
     assert_eq!(soonest.qty_on_hand, 2);
 
-    let summary = get_product(&conn, med.id).unwrap().unwrap();
+    let summary = get_product(&conn, med.id, today).unwrap().unwrap();
     assert_eq!(summary.on_hand, 14);
     assert_eq!(summary.next_expiry, Some(date(2026, 12, 15)));
+    assert_eq!(summary.unit_cost, Some(cents("7.00")));
+    assert_eq!(summary.price, Some(cents("10.00")));
 
     // Deplete `soonest` completely via checkout.
     let sale = create_sale(&mut conn, ts(11)).unwrap();
-    add_goods(&mut conn, sale.id, med.id, 2).unwrap();
+    add_goods(&mut conn, sale.id, med.id, 2, today).unwrap();
     complete_sale(&mut conn, sale.id, ts(11), today).unwrap();
 
-    let after_sale = get_product(&conn, med.id).unwrap().unwrap();
+    let after_sale = get_product(&conn, med.id, today).unwrap().unwrap();
     assert_eq!(after_sale.on_hand, 12);
     assert_eq!(after_sale.next_expiry, Some(date(2027, 2, 1)));
+    assert_eq!(after_sale.unit_cost, Some(cents("7.00")));
+    assert_eq!(after_sale.price, Some(cents("10.00")));
 
     let ordered: Vec<StockBatch> = list_product_batches(&conn, med.id).unwrap();
     let ordered_ids: Vec<_> = ordered.iter().map(|b| b.id).collect();
@@ -260,14 +278,24 @@ fn receive_stock_batch_updates_product_stock_and_orders_batches_fefo_then_deplet
     );
     assert_eq!(ordered.last().unwrap().qty_on_hand, 0);
 
+    // Depleting the ₱7.00 batches drops Option A unit_cost to ₱6.50 and price to ₱9.00.
+    let sale2 = create_sale(&mut conn, ts(12)).unwrap();
+    add_goods(&mut conn, sale2.id, med.id, 7, today).unwrap();
+    complete_sale(&mut conn, sale2.id, ts(12), today).unwrap();
+
+    let after_drop = get_product(&conn, med.id, today).unwrap().unwrap();
+    assert_eq!(after_drop.on_hand, 5);
+    assert_eq!(after_drop.unit_cost, Some(cents("6.50")));
+    assert_eq!(after_drop.price, Some(cents("9.00")));
+
     // Receiving stock for an inactive product is allowed.
     let inactive = create_product(
         &mut conn,
         NewProduct {
             name: "Bandage".into(),
             size: None,
-            cost: cents("10.00"),
-            price: cents("15.00"),
+            markup: pct("50"),
+            price_override: None,
             category: Category::Misc,
             status: ProductStatus::Inactive,
         },
@@ -295,8 +323,8 @@ fn receive_stock_batch_stores_total_cost_and_ceiling_unit_cost() {
         NewProduct {
             name: "Amoxicillin".into(),
             size: None,
-            cost: cents("33.34"),
-            price: cents("45.00"),
+            markup: pct("30"),
+            price_override: None,
             category: Category::Misc,
             status: ProductStatus::Active,
         },
@@ -338,14 +366,15 @@ fn receive_stock_batch_stores_total_cost_and_ceiling_unit_cost() {
 #[test]
 fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
     let mut conn = open_in_memory().unwrap();
+    let today = date(2026, 11, 26);
 
     let blank_name = create_product(
         &mut conn,
         NewProduct {
             name: "   ".into(),
             size: None,
-            cost: cents("1.00"),
-            price: cents("2.00"),
+            markup: pct("30"),
+            price_override: None,
             category: Category::Misc,
             status: ProductStatus::Active,
         },
@@ -358,8 +387,8 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
         NewProduct {
             name: "Water".into(),
             size: Some(" ".into()),
-            cost: cents("5.00"),
-            price: cents("10.00"),
+            markup: pct("30"),
+            price_override: None,
             category: Category::Beverage,
             status: ProductStatus::Active,
         },
@@ -372,8 +401,8 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
         NewProduct {
             name: "Paracetamol".into(),
             size: None,
-            cost: cents("2.00"),
-            price: cents("4.00"),
+            markup: pct("30"),
+            price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("".into()),
                 strength: None,
@@ -389,8 +418,8 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
         NewProduct {
             name: "Paracetamol".into(),
             size: None,
-            cost: cents("2.00"),
-            price: cents("4.00"),
+            markup: pct("30"),
+            price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: None,
                 strength: Some("\t".into()),
@@ -408,8 +437,8 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
             id: missing_id,
             name: "Missing".into(),
             size: None,
-            cost: cents("1.00"),
-            price: cents("2.00"),
+            markup: pct("30"),
+            price_override: None,
             category: Category::Misc,
             status: ProductStatus::Active,
         },
@@ -443,16 +472,87 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
     .unwrap_err();
     assert!(matches!(missing_batch, ProductOpError::ProductNotFound(id) if id == missing_id));
 
+    // PriceOverflow guards on receive_stock_batch and update_product without partial writes.
+    let overflow_prod = create_product(
+        &mut conn,
+        NewProduct {
+            name: "Pricey Item".into(),
+            size: None,
+            markup: pct("2"),
+            price_override: None,
+            category: Category::Misc,
+            status: ProductStatus::Active,
+        },
+    )
+    .unwrap();
+    let batch_overflow = receive_stock_batch(
+        &mut conn,
+        NewStockBatch {
+            product_id: overflow_prod.id,
+            qty_received: 1,
+            total_cost: PriceCents::from_cents(u32::MAX),
+            expiry: None,
+            received_at: ts(8),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(batch_overflow, ProductOpError::PriceOverflow));
+    assert!(list_product_batches(&conn, overflow_prod.id).unwrap().is_empty());
+
+    // Batch at ₱30,000,000.00 fits with 2% markup, but updating markup to 100% overflows u32 cents.
+    receive_stock_batch(
+        &mut conn,
+        NewStockBatch {
+            product_id: overflow_prod.id,
+            qty_received: 1,
+            total_cost: cents("30000000.00"),
+            expiry: None,
+            received_at: ts(9),
+        },
+    )
+    .unwrap();
+    let update_overflow = update_product(
+        &mut conn,
+        Product {
+            markup: pct("100"),
+            ..overflow_prod.clone()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(update_overflow, ProductOpError::PriceOverflow));
+    assert_eq!(
+        get_product(&conn, overflow_prod.id, today)
+            .unwrap()
+            .unwrap()
+            .product
+            .markup,
+        pct("2")
+    );
+
+    // Setting a manual price_override bypasses computed markup overflow.
+    let overridden = update_product(
+        &mut conn,
+        Product {
+            markup: pct("100"),
+            price_override: Some(cents("50.00")),
+            ..overflow_prod
+        },
+    )
+    .unwrap();
+    assert_eq!(overridden.price_override, Some(cents("50.00")));
+
     assert!(list_product_batches(&conn, missing_id).unwrap().is_empty());
-    assert!(
+    assert_eq!(
         list_products(
             &conn,
             &ProductFilter {
                 status: None,
                 ..Default::default()
-            }
+            },
+            today,
         )
         .unwrap()
-        .is_empty()
+        .len(),
+        1
     );
 }
