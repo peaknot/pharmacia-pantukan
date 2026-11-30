@@ -35,6 +35,48 @@ pub fn next_fefo_batch_id(
         .map(|b| b.id)
 }
 
+pub fn sellable_qty(
+    batches: &[StockBatch],
+    product_id: ProductId,
+    today: NaiveDate,
+) -> u32 {
+    let sum: u64 = batches
+        .iter()
+        .filter(|b| is_eligible(b, product_id, today))
+        .map(|b| u64::from(b.qty_on_hand))
+        .sum();
+    u32::try_from(sum).unwrap_or(u32::MAX)
+}
+
+pub fn expired_qty(
+    batches: &[StockBatch],
+    product_id: ProductId,
+    today: NaiveDate,
+) -> u32 {
+    let sum: u64 = batches
+        .iter()
+        .filter(|b| {
+            b.product_id == product_id
+                && b.qty_on_hand > 0
+                && b.expiry.is_some_and(|d| d < today)
+        })
+        .map(|b| u64::from(b.qty_on_hand))
+        .sum();
+    u32::try_from(sum).unwrap_or(u32::MAX)
+}
+
+pub fn next_sellable_expiry(
+    batches: &[StockBatch],
+    product_id: ProductId,
+    today: NaiveDate,
+) -> Option<NaiveDate> {
+    batches
+        .iter()
+        .filter(|b| is_eligible(b, product_id, today))
+        .filter_map(|b| b.expiry)
+        .min()
+}
+
 pub fn derive_unit_cost(
     batches: &[StockBatch],
     product_id: ProductId,
@@ -506,5 +548,34 @@ mod tests {
             derive_unit_cost(&fallback_tiebreak_by_id, pid, today),
             Some(PriceCents::from_cents(600))
         );
+    }
+
+    #[test]
+    fn sellable_expired_and_next_sellable_expiry_partition_batches_correctly() {
+        let today = date(2026, 11, 24);
+        let pid = ProductId(10);
+
+        assert_eq!(sellable_qty(&[], pid, today), 0);
+        assert_eq!(expired_qty(&[], pid, today), 0);
+        assert_eq!(next_sellable_expiry(&[], pid, today), None);
+
+        let mixed = vec![
+            batch(1, 10, 4, Some(date(2026, 11, 23)), ts(7)), // expired (4)
+            batch(2, 10, 0, Some(date(2026, 10, 1)), ts(8)),  // depleted expired (0)
+            batch(3, 10, 2, Some(today), ts(9)),              // expiring today -> sellable (2)
+            batch(4, 10, 5, Some(date(2027, 1, 15)), ts(10)), // future -> sellable (5)
+            batch(5, 10, 3, None, ts(11)),                    // undated -> sellable (3)
+            batch(6, 99, 9, Some(date(2026, 11, 20)), ts(12)), // other product
+            batch(7, 99, 8, Some(date(2026, 11, 25)), ts(12)), // other product
+        ];
+
+        assert_eq!(sellable_qty(&mixed, pid, today), 10);
+        assert_eq!(expired_qty(&mixed, pid, today), 4);
+        assert_eq!(next_sellable_expiry(&mixed, pid, today), Some(today));
+
+        let undated_only = vec![batch(1, 10, 6, None, ts(8))];
+        assert_eq!(sellable_qty(&undated_only, pid, today), 6);
+        assert_eq!(expired_qty(&undated_only, pid, today), 0);
+        assert_eq!(next_sellable_expiry(&undated_only, pid, today), None);
     }
 }
