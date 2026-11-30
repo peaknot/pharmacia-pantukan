@@ -74,6 +74,16 @@ pub struct ProductWithStock {
     pub next_expiry: Option<NaiveDate>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SellableProduct {
+    pub product: Product,
+    pub unit_cost: Option<PriceCents>,
+    pub price: Option<PriceCents>,
+    pub sellable_on_hand: u32,
+    pub expired_on_hand: u32,
+    pub next_sellable_expiry: Option<NaiveDate>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpiryFilter {
     // Earliest in-stock batch expired strictly before `as_of` (`next_expiry < as_of`).

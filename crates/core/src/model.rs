@@ -5,11 +5,14 @@ pub mod product;
 pub mod sale;
 pub mod stock;
 
-pub use eload::{LoadBrand, Network, NewPromo, PhoneNumber, PhoneParseError, Promo, PromoId};
+pub use eload::{
+    LoadBrand, Network, NetworkMarkup, NewPromo, PhoneNumber, PhoneParseError, Promo, PromoFilter,
+    PromoId,
+};
 pub use money::{MarkupRate, PriceCents};
 pub use product::{
     Category, CategoryKind, Drug, ExpiryFilter, NewProduct, Product, ProductFilter, ProductId,
-    ProductSortBy, ProductStatus, ProductWithStock, SortDir,
+    ProductSortBy, ProductStatus, ProductWithStock, SellableProduct, SortDir,
 };
 pub use sale::{
     ELoadLine, ELoadLineId, GoodsLine, LoadKind, LoadOutcome, LoadStatus, NewELoadLine, Sale,

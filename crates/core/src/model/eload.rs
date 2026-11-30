@@ -1,7 +1,7 @@
 use std::fmt;
 use thiserror::Error;
 
-use super::money::PriceCents;
+use super::money::{MarkupRate, PriceCents};
 use super::product::ProductStatus;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,6 +72,7 @@ pub struct PromoId(pub i64);
 pub struct NewPromo {
     pub brand: LoadBrand,
     pub code: String,
+    pub description: Option<String>,
     pub load_amount: PriceCents,
     pub price: PriceCents,
     pub status: ProductStatus,
@@ -86,6 +87,29 @@ pub struct Promo {
     pub load_amount: PriceCents,
     pub price: PriceCents,
     pub status: ProductStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromoFilter {
+    pub brand: Option<LoadBrand>,
+    pub status: Option<ProductStatus>,
+    pub query: Option<String>,
+}
+
+impl Default for PromoFilter {
+    fn default() -> Self {
+        Self {
+            brand: None,
+            status: Some(ProductStatus::Active),
+            query: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetworkMarkup {
+    pub network: Network,
+    pub markup: MarkupRate,
 }
 
 #[cfg(test)]
@@ -122,6 +146,18 @@ mod tests {
         assert_eq!(
             PhoneNumber::parse("0917123456a"),
             Err(PhoneParseError::InvalidFormat)
+        );
+    }
+
+    #[test]
+    fn promo_filter_defaults_to_active_unfiltered() {
+        assert_eq!(
+            PromoFilter::default(),
+            PromoFilter {
+                brand: None,
+                status: Some(ProductStatus::Active),
+                query: None,
+            }
         );
     }
 }
