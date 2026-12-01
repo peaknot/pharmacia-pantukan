@@ -33,6 +33,7 @@ pub enum Category {
     Misc,
 }
 
+// NOTE: could be expressed as bitflags
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CategoryKind {
     Medicine,
@@ -44,7 +45,7 @@ pub enum CategoryKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewProduct {
-    // Generic name for `Category::Medicine`; product name for all other categories.
+    // Generic name for Category::Medicine. product name for all other categories.
     pub name: String,
     pub size: Option<String>,
     pub markup: MarkupRate,
@@ -56,7 +57,7 @@ pub struct NewProduct {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Product {
     pub id: ProductId,
-    // Generic name for `Category::Medicine`; product name for all other categories.
+    // Generic name for Category::Medicine. product name for all other categories.
     pub name: String,
     pub size: Option<String>,
     pub markup: MarkupRate,
