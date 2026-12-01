@@ -18,4 +18,4 @@ pub use sale::{
     ELoadLine, ELoadLineId, GoodsLine, LoadKind, LoadOutcome, LoadStatus, NewELoadLine, Sale,
     SaleFilter, SaleId, SaleStatus, SaleStatusKind, SaleSummary,
 };
-pub use stock::{BatchDeduction, BatchId, NewStockBatch, StockBatch};
+pub use stock::{BatchDeduction, BatchDiscard, BatchId, NewStockBatch, StockBatch};

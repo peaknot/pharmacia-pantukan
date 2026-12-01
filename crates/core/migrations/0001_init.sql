@@ -19,11 +19,15 @@ CREATE TABLE stock_batch (
     product_id       INTEGER NOT NULL REFERENCES product(id),
     qty_received     INTEGER NOT NULL CHECK (qty_received > 0),
     qty_on_hand      INTEGER NOT NULL CHECK (qty_on_hand BETWEEN 0 AND qty_received),
+    qty_discarded    INTEGER NOT NULL DEFAULT 0 CHECK (qty_discarded BETWEEN 0 AND qty_received),
     total_cost_cents INTEGER NOT NULL CHECK (total_cost_cents >= 0),
     unit_cost_cents  INTEGER NOT NULL
                      CHECK (unit_cost_cents = (total_cost_cents + qty_received - 1) / qty_received),
     expiry_date      TEXT    CHECK (expiry_date IS NULL OR date(expiry_date) = expiry_date),
-    received_at      TEXT    NOT NULL
+    received_at      TEXT    NOT NULL,
+    discarded_at     TEXT,
+    CHECK ((qty_discarded > 0) = (discarded_at IS NOT NULL)),
+    CHECK (qty_on_hand + qty_discarded <= qty_received)
 ) STRICT;
 CREATE INDEX stock_batch_product_expiry ON stock_batch(product_id, expiry_date);
 

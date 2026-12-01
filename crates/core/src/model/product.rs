@@ -72,6 +72,7 @@ pub struct ProductWithStock {
     pub unit_cost: Option<PriceCents>,
     pub price: Option<PriceCents>,
     pub on_hand: u32,
+    pub expired_on_hand: u32,
     pub next_expiry: Option<NaiveDate>,
 }
 
