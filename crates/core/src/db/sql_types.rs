@@ -2,9 +2,9 @@ use chrono::{DateTime, Utc};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 
 use crate::model::{
-    BatchId, Category, CategoryKind, Drug, ELoadLineId, LoadBrand, LoadKind, LoadStatus,
-    MarkupRate, Network, PhoneNumber, PhoneParseError, PriceCents, ProductId, ProductStatus,
-    PromoId, SaleId, SaleStatus, SaleStatusKind,
+    BatchDiscard, BatchId, Category, CategoryKind, Drug, ELoadLineId, LoadBrand, LoadKind,
+    LoadStatus, MarkupRate, Network, PhoneNumber, PhoneParseError, PriceCents, ProductId,
+    ProductStatus, PromoId, SaleId, SaleStatus, SaleStatusKind,
 };
 
 macro_rules! impl_id_to_sql {
@@ -345,4 +345,18 @@ fn validate_medicine(brand_name: Option<&str>, strength: Option<&str>) -> Result
         ));
     }
     Ok(())
+}
+
+pub fn batch_discard_from_sql(
+    qty_discarded: u32,
+    discarded_at: Option<DateTime<Utc>>,
+) -> Result<Option<BatchDiscard>, FromSqlError> {
+    match (qty_discarded, discarded_at) {
+        (0, None) => Ok(None),
+        (qty, Some(discarded_at)) if qty > 0 => Ok(Some(BatchDiscard { qty, discarded_at })),
+        (q, d) => Err(FromSqlError::Other(
+            format!("invalid stock_batch discard state (qty_discarded={q}, discarded_at={d:?})")
+                .into(),
+        )),
+    }
 }
