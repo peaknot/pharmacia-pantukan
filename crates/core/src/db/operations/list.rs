@@ -129,19 +129,36 @@ fn load_products(
                 .unwrap_or(&[]);
             build_product_with_stock(base, batches, today)
         })
-        .filter(|item| matches_price_bounds(item, filter))
+        .filter(|item| matches_post_filters(item, filter))
         .collect();
 
-    if filter.sort_by == ProductSortBy::Price {
-        match filter.sort_dir {
-            SortDir::Asc => products.sort_by_key(|item| (item.price.is_none(), item.price)),
-            SortDir::Desc => {
-                products.sort_by_key(|item| (item.price.is_none(), Reverse(item.price)));
-            }
+    match (filter.sort_by, filter.sort_dir) {
+        (ProductSortBy::Price, SortDir::Asc) => {
+            products.sort_by_key(|item| (item.price.is_none(), item.price));
         }
+        (ProductSortBy::Price, SortDir::Desc) => {
+            products.sort_by_key(|item| (item.price.is_none(), Reverse(item.price)));
+        }
+        (ProductSortBy::NextExpiry, SortDir::Asc) => {
+            products.sort_by_key(|item| (item.next_expiry.is_none(), item.next_expiry));
+        }
+        (ProductSortBy::NextExpiry, SortDir::Desc) => {
+            products.sort_by_key(|item| (item.next_expiry.is_none(), Reverse(item.next_expiry)));
+        }
+        _ => {}
     }
 
     Ok(products)
+}
+
+fn matches_post_filters(item: &ProductWithStock, filter: &ProductFilter) -> bool {
+    if !matches_price_bounds(item, filter) {
+        return false;
+    }
+    if let Some(ExpiryFilter::Between { from, to }) = filter.expiry {
+        return item.next_expiry.is_some_and(|d| d >= from && d <= to);
+    }
+    true
 }
 
 fn matches_price_bounds(item: &ProductWithStock, filter: &ProductFilter) -> bool {
@@ -214,10 +231,9 @@ fn resolve_expiry_filter(
                 let i = push_param(params, cutoff);
                 clauses.push(format!("ps.next_expiry <= ?{i}"));
             }
-            ExpiryFilter::Between { from, to } => {
-                let i = push_param(params, from);
-                let j = push_param(params, to);
-                clauses.push(format!("ps.next_expiry >= ?{i} AND ps.next_expiry <= ?{j}"));
+            ExpiryFilter::Between { .. } => {
+                // Evaluated in Rust against `ProductWithStock.next_expiry` (`matches_post_filters`)
+                // so mixed products (old expired batch + valid batch in range) match their active window.
             }
             ExpiryFilter::NoExpiry => {
                 clauses.push("ps.next_expiry IS NULL".to_owned());

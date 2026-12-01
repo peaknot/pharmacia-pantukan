@@ -1,7 +1,7 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
-use crate::db::operations::map_stock_batch_row;
+use crate::db::operations::{STOCK_BATCH_SELECT, map_stock_batch_row};
 use crate::db::operations::sale::SaleOpError;
 use crate::db::operations::sale::read::load_sale;
 use crate::db::operations::sale::write::update_sale_status;
@@ -58,11 +58,8 @@ fn load_in_stock_batches(
     tx: &Transaction<'_>,
     product_id: ProductId,
 ) -> Result<Vec<StockBatch>, rusqlite::Error> {
-    let mut stmt = tx.prepare(
-        "SELECT id, product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at
-         FROM stock_batch
-         WHERE product_id = ?1 AND qty_on_hand > 0",
-    )?;
+    let sql = format!("{STOCK_BATCH_SELECT} WHERE product_id = ?1 AND qty_on_hand > 0");
+    let mut stmt = tx.prepare(&sql)?;
 
     stmt.query_map(params![product_id], map_stock_batch_row)?
         .collect()

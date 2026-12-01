@@ -1,7 +1,8 @@
+use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
-use crate::db::operations::map_stock_batch_row;
+use crate::db::operations::{STOCK_BATCH_SELECT, map_stock_batch_row};
 use crate::db::{DbError, sql_types};
 use crate::logic;
 use crate::logic::product::ProductError;
@@ -23,6 +24,8 @@ pub enum ProductOpError {
     Stock(#[from] StockError),
     #[error("product {} not found", .0.0)]
     ProductNotFound(ProductId),
+    #[error("stock batch {} not found", .0.0)]
+    BatchNotFound(BatchId),
     #[error("computed selling price overflows maximum price")]
     PriceOverflow,
 }
@@ -172,6 +175,7 @@ pub fn receive_stock_batch(
         unit_cost,
         expiry: valid.expiry,
         received_at: valid.received_at,
+        discarded: None,
     })
 }
 
@@ -179,11 +183,8 @@ pub fn list_product_batches(
     conn: &Connection,
     product_id: ProductId,
 ) -> Result<Vec<StockBatch>, DbError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at
-         FROM stock_batch
-         WHERE product_id = ?1",
-    )?;
+    let sql = format!("{STOCK_BATCH_SELECT} WHERE product_id = ?1");
+    let mut stmt = conn.prepare(&sql)?;
 
     let mut batches = stmt
         .query_map(params![product_id], map_stock_batch_row)?
@@ -192,4 +193,36 @@ pub fn list_product_batches(
     // if qty_on_hand == 0 is true, then it will be sorted last
     batches.sort_by_key(|b| (b.qty_on_hand == 0, logic::stock::fefo_key(b)));
     Ok(batches)
+}
+
+pub fn discard_expired_batch(
+    conn: &mut Connection,
+    batch_id: BatchId,
+    now: DateTime<Utc>,
+    today: NaiveDate,
+) -> Result<StockBatch, ProductOpError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    let sql = format!("{STOCK_BATCH_SELECT} WHERE id = ?1");
+    let batch = tx
+        .query_row(&sql, params![batch_id], map_stock_batch_row)
+        .optional()?
+        .ok_or(ProductOpError::BatchNotFound(batch_id))?;
+
+    let discarded_batch = logic::stock::discard_expired_batch(batch, now, today)?;
+    let discard_info = discarded_batch
+        .discarded
+        .expect("discard_expired_batch always sets discarded");
+
+    tx.execute(
+        "UPDATE stock_batch
+         SET qty_on_hand = 0,
+             qty_discarded = ?1,
+             discarded_at = ?2
+         WHERE id = ?3",
+        params![discard_info.qty, discard_info.discarded_at, batch_id],
+    )?;
+
+    tx.commit()?;
+    Ok(discarded_batch)
 }

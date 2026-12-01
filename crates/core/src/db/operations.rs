@@ -77,7 +77,7 @@ pub(super) fn order_by_clause(sort_by: ProductSortBy, sort_dir: SortDir) -> &'st
         (ProductSortBy::Name, SortDir::Desc) => {
             "p.name COLLATE NOCASE DESC, p.brand_name COLLATE NOCASE DESC NULLS LAST, p.id ASC"
         }
-        (ProductSortBy::Price, SortDir::Asc | SortDir::Desc) => {
+        (ProductSortBy::Price | ProductSortBy::NextExpiry, SortDir::Asc | SortDir::Desc) => {
             "p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
         }
         (ProductSortBy::Stock, SortDir::Asc) => {
@@ -86,19 +86,12 @@ pub(super) fn order_by_clause(sort_by: ProductSortBy, sort_dir: SortDir) -> &'st
         (ProductSortBy::Stock, SortDir::Desc) => {
             "ps.on_hand DESC, p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
         }
-        (ProductSortBy::NextExpiry, SortDir::Asc) => {
-            "ps.next_expiry ASC NULLS LAST, p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
-        }
-        (ProductSortBy::NextExpiry, SortDir::Desc) => {
-            "ps.next_expiry DESC NULLS LAST, p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
-        }
     }
 }
 
 pub(super) struct ProductBaseRow {
     product: Product,
     on_hand: u32,
-    next_expiry: Option<NaiveDate>,
 }
 
 pub(super) fn map_product_columns(row: &Row<'_>) -> rusqlite::Result<Product> {
@@ -131,13 +124,8 @@ pub(super) fn map_product_columns(row: &Row<'_>) -> rusqlite::Result<Product> {
 pub(super) fn map_product_base_row(row: &Row<'_>) -> rusqlite::Result<ProductBaseRow> {
     let product = map_product_columns(row)?;
     let on_hand: u32 = row.get(9)?;
-    let next_expiry: Option<NaiveDate> = row.get(10)?;
 
-    Ok(ProductBaseRow {
-        product,
-        on_hand,
-        next_expiry,
-    })
+    Ok(ProductBaseRow { product, on_hand })
 }
 
 pub(super) fn build_product_with_stock(
@@ -145,19 +133,23 @@ pub(super) fn build_product_with_stock(
     batches: &[StockBatch],
     today: NaiveDate,
 ) -> ProductWithStock {
-    let unit_cost = logic::stock::derive_unit_cost(batches, base_row.product.id, today);
+    let id = base_row.product.id;
+    let unit_cost = logic::stock::derive_unit_cost(batches, id, today);
     let price = logic::pricing::resolve_selling_price(
         unit_cost,
         base_row.product.markup,
         base_row.product.price_override,
     );
+    let expired_on_hand = logic::stock::expired_qty(batches, id, today);
+    let next_expiry = logic::stock::effective_next_expiry(batches, id, today);
 
     ProductWithStock {
         product: base_row.product,
         unit_cost,
         price,
         on_hand: base_row.on_hand,
-        next_expiry: base_row.next_expiry,
+        expired_on_hand,
+        next_expiry,
     }
 }
 
@@ -183,15 +175,16 @@ pub(super) fn build_sellable_product(
     }
 }
 
+pub(super) const STOCK_BATCH_SELECT: &str = "\
+SELECT id, product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at, qty_discarded, discarded_at
+FROM stock_batch";
+
 pub(super) fn load_batches_for_product(
     conn: &Connection,
     product_id: ProductId,
 ) -> Result<Vec<StockBatch>, rusqlite::Error> {
-    let mut stmt = conn.prepare(
-        "SELECT id, product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at
-         FROM stock_batch
-         WHERE product_id = ?1",
-    )?;
+    let sql = format!("{STOCK_BATCH_SELECT} WHERE product_id = ?1");
+    let mut stmt = conn.prepare(&sql)?;
     stmt.query_map(params![product_id], map_stock_batch_row)?
         .collect()
 }
@@ -206,9 +199,7 @@ pub(super) fn load_batches_for_products(
 
     let placeholders: Vec<String> = (1..=product_ids.len()).map(|i| format!("?{i}")).collect();
     let sql = format!(
-        "SELECT id, product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at
-         FROM stock_batch
-         WHERE product_id IN ({})",
+        "{STOCK_BATCH_SELECT} WHERE product_id IN ({})",
         placeholders.join(", ")
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -224,6 +215,11 @@ pub(super) fn load_batches_for_products(
 }
 
 pub(super) fn map_stock_batch_row(row: &Row<'_>) -> rusqlite::Result<StockBatch> {
+    let discarded = sql_types::batch_discard_from_sql(row.get(8)?, row.get(9)?).map_err(|err| {
+        let ty = row.get_ref(8).map_or(Type::Null, |v| v.data_type());
+        rusqlite::Error::FromSqlConversionFailure(8, ty, Box::new(err))
+    })?;
+
     Ok(StockBatch {
         id: row.get(0)?,
         product_id: row.get(1)?,
@@ -233,6 +229,7 @@ pub(super) fn map_stock_batch_row(row: &Row<'_>) -> rusqlite::Result<StockBatch>
         unit_cost: row.get(5)?,
         expiry: row.get(6)?,
         received_at: row.get(7)?,
+        discarded,
     })
 }
 
