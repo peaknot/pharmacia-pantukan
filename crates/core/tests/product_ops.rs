@@ -1,16 +1,17 @@
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use pharmacia_core::db::open_in_memory;
 use pharmacia_core::db::operations::product::{
-    ProductOpError, create_product, get_product, list_product_batches, list_products,
-    receive_stock_batch, update_product,
+    ProductOpError, create_product, discard_expired_batch, get_product, list_product_batches,
+    list_products, receive_stock_batch, update_product,
 };
 use pharmacia_core::db::operations::sale::{add_goods, complete_sale, create_sale};
 use pharmacia_core::logic::product::ProductError;
 use pharmacia_core::logic::stock::StockError;
 use pharmacia_core::model::{
-    Category, Drug, MarkupRate, NewProduct, NewStockBatch, PriceCents, Product, ProductFilter,
-    ProductId, ProductStatus, ProductWithStock, StockBatch,
+    BatchDiscard, BatchId, Category, Drug, MarkupRate, NewProduct, NewStockBatch, PriceCents,
+    Product, ProductFilter, ProductId, ProductStatus, ProductWithStock, StockBatch,
 };
+use rusqlite::params;
 
 fn date(y: i32, m: u32, d: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, d).unwrap()
@@ -69,6 +70,7 @@ fn create_and_get_medicine_and_retail_products_trims_and_starts_with_zero_stock(
             unit_cost: None,
             price: None,
             on_hand: 0,
+            expired_on_hand: 0,
             next_expiry: None,
         })
     );
@@ -95,6 +97,7 @@ fn create_and_get_medicine_and_retail_products_trims_and_starts_with_zero_stock(
             unit_cost: None,
             price: Some(cents("4.50")),
             on_hand: 0,
+            expired_on_hand: 0,
             next_expiry: None,
         })
     );
@@ -147,6 +150,7 @@ fn update_product_modifies_fields_status_and_switches_categories_both_ways() {
             unit_cost: None,
             price: Some(cents("35.00")),
             on_hand: 0,
+            expired_on_hand: 0,
             next_expiry: None,
         })
     );
@@ -177,6 +181,7 @@ fn update_product_modifies_fields_status_and_switches_categories_both_ways() {
             unit_cost: None,
             price: None,
             on_hand: 0,
+            expired_on_hand: 0,
             next_expiry: None,
         }]
     );
@@ -554,5 +559,214 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
         .unwrap()
         .len(),
         1
+    );
+}
+
+#[test]
+fn discard_expired_batch_zeroes_stock_preserves_history_and_validates_errors() {
+    let mut conn = open_in_memory().unwrap();
+    let sale_day = date(2026, 11, 20);
+    let discard_day = date(2026, 11, 26);
+    let discard_at = ts(15);
+
+    let med = create_product(
+        &mut conn,
+        NewProduct {
+            name: "Amoxicillin".into(),
+            size: None,
+            markup: pct("40"),
+            price_override: None,
+            category: Category::Medicine(Drug {
+                brand_name: Some("Amoxil".into()),
+                strength: Some("250 mg cap".into()),
+            }),
+            status: ProductStatus::Active,
+        },
+    )
+    .unwrap();
+
+    // Receive 10 units expiring 2026-11-25, sell 6 while still valid -> 4 left when expired on 11-26.
+    let expired_batch = receive_stock_batch(
+        &mut conn,
+        NewStockBatch {
+            product_id: med.id,
+            qty_received: 10,
+            total_cost: cents("70.00"),
+            expiry: Some(date(2026, 11, 25)),
+            received_at: ts(8),
+        },
+    )
+    .unwrap();
+
+    let sale = create_sale(&mut conn, ts(9)).unwrap();
+    add_goods(&mut conn, sale.id, med.id, 6, sale_day).unwrap();
+    complete_sale(&mut conn, sale.id, ts(9), sale_day).unwrap();
+
+    // Also add non-expired batches to verify error guards & ordering.
+    let expiring_today = receive_stock_batch(
+        &mut conn,
+        NewStockBatch {
+            product_id: med.id,
+            qty_received: 5,
+            total_cost: cents("35.00"),
+            expiry: Some(discard_day),
+            received_at: ts(10),
+        },
+    )
+    .unwrap();
+    let future_batch = receive_stock_batch(
+        &mut conn,
+        NewStockBatch {
+            product_id: med.id,
+            qty_received: 8,
+            total_cost: cents("64.00"),
+            expiry: Some(date(2027, 6, 1)),
+            received_at: ts(11),
+        },
+    )
+    .unwrap();
+    let undated_batch = receive_stock_batch(
+        &mut conn,
+        NewStockBatch {
+            product_id: med.id,
+            qty_received: 3,
+            total_cost: cents("21.00"),
+            expiry: None,
+            received_at: ts(12),
+        },
+    )
+    .unwrap();
+
+    // Missing batch -> BatchNotFound
+    assert!(matches!(
+        discard_expired_batch(&mut conn, BatchId(9999), discard_at, discard_day).unwrap_err(),
+        ProductOpError::BatchNotFound(id) if id == BatchId(9999)
+    ));
+
+    // Expiring today, future, and undated batches -> BatchNotExpired without mutating DB
+    for valid_id in [expiring_today.id, future_batch.id, undated_batch.id] {
+        assert!(matches!(
+            discard_expired_batch(&mut conn, valid_id, discard_at, discard_day).unwrap_err(),
+            ProductOpError::Stock(StockError::BatchNotExpired { batch_id }) if batch_id == valid_id
+        ));
+    }
+
+    // Discard the partially-sold expired batch -> 0 on hand, 4 discarded, sorted last in history.
+    let discarded =
+        discard_expired_batch(&mut conn, expired_batch.id, discard_at, discard_day).unwrap();
+    assert_eq!(discarded.qty_on_hand, 0);
+    assert_eq!(
+        discarded.discarded,
+        Some(BatchDiscard {
+            qty: 4,
+            discarded_at: discard_at,
+        })
+    );
+
+    // Repeating discard on already-discarded batch -> BatchEmpty
+    assert!(matches!(
+        discard_expired_batch(&mut conn, expired_batch.id, discard_at, discard_day).unwrap_err(),
+        ProductOpError::Stock(StockError::BatchEmpty { batch_id }) if batch_id == expired_batch.id
+    ));
+
+    // Discarded batch sorts after active FEFO batches and persists BatchDiscard in SQLite.
+    let batches = list_product_batches(&conn, med.id).unwrap();
+    let ordered_ids: Vec<_> = batches.iter().map(|b| b.id).collect();
+    assert_eq!(
+        ordered_ids,
+        vec![
+            expiring_today.id,
+            future_batch.id,
+            undated_batch.id,
+            expired_batch.id
+        ]
+    );
+    assert_eq!(batches.last().unwrap(), &discarded);
+
+    // Discard an expired-only product's sole batch -> on_hand == 0, cost/price fallback preserved.
+    let solo = create_product(
+        &mut conn,
+        NewProduct {
+            name: "Solo Med".into(),
+            size: None,
+            markup: pct("40"),
+            price_override: None,
+            category: Category::Misc,
+            status: ProductStatus::Active,
+        },
+    )
+    .unwrap();
+    let solo_batch = receive_stock_batch(
+        &mut conn,
+        NewStockBatch {
+            product_id: solo.id,
+            qty_received: 4,
+            total_cost: cents("28.00"),
+            expiry: Some(date(2026, 10, 1)),
+            received_at: ts(8),
+        },
+    )
+    .unwrap();
+    discard_expired_batch(&mut conn, solo_batch.id, discard_at, discard_day).unwrap();
+
+    let after_solo_discard = get_product(&conn, solo.id, discard_day).unwrap().unwrap();
+    assert_eq!(after_solo_discard.on_hand, 0);
+    assert_eq!(after_solo_discard.next_expiry, None);
+    assert_eq!(after_solo_discard.unit_cost, Some(cents("7.00")));
+    assert_eq!(after_solo_discard.price, Some(cents("10.00")));
+}
+
+#[test]
+fn stock_batch_discard_check_constraints_reject_invalid_states() {
+    let mut conn = open_in_memory().unwrap();
+    let prod = create_product(
+        &mut conn,
+        NewProduct {
+            name: "Check Item".into(),
+            size: None,
+            markup: pct("30"),
+            price_override: None,
+            category: Category::Misc,
+            status: ProductStatus::Active,
+        },
+    )
+    .unwrap();
+    let batch = receive_stock_batch(
+        &mut conn,
+        NewStockBatch {
+            product_id: prod.id,
+            qty_received: 5,
+            total_cost: cents("50.00"),
+            expiry: Some(date(2026, 10, 1)),
+            received_at: ts(8),
+        },
+    )
+    .unwrap();
+
+    // qty_discarded > 0 with NULL discarded_at -> rejected
+    assert!(
+        conn.execute(
+            "UPDATE stock_batch SET qty_on_hand = 0, qty_discarded = 5, discarded_at = NULL WHERE id = ?1",
+            params![batch.id],
+        )
+        .is_err()
+    );
+
+    // qty_discarded == 0 with non-NULL discarded_at -> rejected
+    assert!(
+        conn.execute(
+            "UPDATE stock_batch SET qty_discarded = 0, discarded_at = ?1 WHERE id = ?2",
+            params![ts(10), batch.id],
+        )
+        .is_err()
+    );
+
+    // qty_on_hand + qty_discarded > qty_received -> rejected
+    assert!(
+        conn.execute(
+            "UPDATE stock_batch SET qty_on_hand = 3, qty_discarded = 3, discarded_at = ?1 WHERE id = ?2",
+            params![ts(10), batch.id],
+        )
+        .is_err()
     );
 }

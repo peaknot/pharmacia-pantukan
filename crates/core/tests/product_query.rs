@@ -2,7 +2,7 @@ use chrono::{NaiveDate, Utc};
 use pharmacia_core::db::open_in_memory;
 use pharmacia_core::db::operations::get::get_product;
 use pharmacia_core::db::operations::list::{list_products, list_sellable_products};
-use pharmacia_core::db::operations::product::list_product_batches;
+use pharmacia_core::db::operations::product::{discard_expired_batch, list_product_batches};
 use pharmacia_core::db::sql_types::category_to_sql;
 use pharmacia_core::logic::stock::sellable_qty;
 use pharmacia_core::model::{
@@ -220,6 +220,7 @@ fn get_product_returns_medicine_non_medicine_and_none() {
             unit_cost: Some(cents("3.60")),
             price: Some(cents("5.00")),
             on_hand: 20,
+            expired_on_hand: 0,
             next_expiry: Some(date(2026, 12, 1)),
         })
     );
@@ -239,6 +240,7 @@ fn get_product_returns_medicine_non_medicine_and_none() {
             unit_cost: None,
             price: None,
             on_hand: 0,
+            expired_on_hand: 0,
             next_expiry: None,
         })
     );
@@ -289,6 +291,7 @@ fn unbranded_medicine_loads_without_brand_or_strength() {
         unit_cost: None,
         price: None,
         on_hand: 0,
+        expired_on_hand: 0,
         next_expiry: None,
     };
 
@@ -1596,4 +1599,144 @@ fn list_sellable_products_excludes_expired_and_inactive_and_derives_pricing() {
     .unwrap();
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].product.id, mixed_med);
+}
+
+#[test]
+fn restocking_expired_product_updates_next_expiry_keeps_expired_filter_until_discarded() {
+    let mut conn = open_in_memory().unwrap();
+    let ids = seed_catalog(&conn);
+    let today = today_ref(); // 2026-11-25
+
+    // Initially `amox` has only 4 expired units (2026-10-01).
+    let before = get_product(&conn, ids.amox, today).unwrap().unwrap();
+    assert_eq!(before.on_hand, 4);
+    assert_eq!(before.expired_on_hand, 4);
+    assert_eq!(before.next_expiry, Some(date(2026, 10, 1)));
+
+    // Receive a valid dated batch (20 units, 2027-06-01) onto `amox`.
+    insert_batch(
+        &conn,
+        ids.amox,
+        20,
+        20,
+        cents("7.00"),
+        Some(date(2027, 6, 1)),
+    );
+
+    let after_dated = get_product(&conn, ids.amox, today).unwrap().unwrap();
+    assert_eq!(after_dated.on_hand, 24);
+    assert_eq!(after_dated.expired_on_hand, 4);
+    assert_eq!(after_dated.next_expiry, Some(date(2027, 6, 1)));
+
+    // `Expired` filter STILL includes `amox` while expired units remain on hand.
+    let expired_before_discard = list_products(
+        &conn,
+        &ProductFilter {
+            expiry: Some(ExpiryFilter::Expired { as_of: today }),
+            ..Default::default()
+        },
+        today,
+    )
+    .unwrap();
+    assert_eq!(ids_of(&expired_before_discard), vec![ids.amox]);
+    assert_eq!(expired_before_discard[0].next_expiry, Some(date(2027, 6, 1)));
+    assert_eq!(expired_before_discard[0].expired_on_hand, 4);
+
+    // `Between` matches `amox`'s active valid expiry window (2027-06-01).
+    let in_2027_june = list_products(
+        &conn,
+        &ProductFilter {
+            expiry: Some(ExpiryFilter::Between {
+                from: date(2027, 5, 1),
+                to: date(2027, 6, 30),
+            }),
+            ..Default::default()
+        },
+        today,
+    )
+    .unwrap();
+    assert_eq!(ids_of(&in_2027_june), vec![ids.amox]);
+
+    // `NextExpiry` Asc sorts `amox` by its active valid expiry (2027-06-01), after `skyflakes` (2027-02-15).
+    let sorted_asc = list_products(
+        &conn,
+        &ProductFilter {
+            sort_by: ProductSortBy::NextExpiry,
+            sort_dir: SortDir::Asc,
+            ..Default::default()
+        },
+        today,
+    )
+    .unwrap();
+    assert_eq!(
+        ids_of(&sorted_asc),
+        vec![
+            ids.biogesic,
+            ids.skyflakes,
+            ids.amox,
+            ids.shampoo,
+            ids.water,
+        ]
+    );
+
+    // Discard `amox`'s expired batch -> on_hand drops to 20, expired_on_hand == 0, leaves Expired filter.
+    let amox_batches = list_product_batches(&conn, ids.amox).unwrap();
+    let expired_batch = amox_batches
+        .iter()
+        .find(|b| b.expiry == Some(date(2026, 10, 1)))
+        .unwrap();
+    discard_expired_batch(&mut conn, expired_batch.id, Utc::now(), today).unwrap();
+
+    let after_discard = get_product(&conn, ids.amox, today).unwrap().unwrap();
+    assert_eq!(after_discard.on_hand, 20);
+    assert_eq!(after_discard.expired_on_hand, 0);
+    assert_eq!(after_discard.next_expiry, Some(date(2027, 6, 1)));
+
+    let expired_after_discard = list_products(
+        &conn,
+        &ProductFilter {
+            expiry: Some(ExpiryFilter::Expired { as_of: today }),
+            ..Default::default()
+        },
+        today,
+    )
+    .unwrap();
+    assert!(expired_after_discard.is_empty());
+
+    // Receiving an undated batch onto an expired-only product updates `next_expiry` to `None`
+    // while keeping `expired_on_hand > 0` and keeping it in `ExpiryFilter::Expired`.
+    let undated_restock = insert_product(
+        &conn,
+        "Zinc Syrup",
+        None,
+        pct("30"),
+        None,
+        &Category::Misc,
+        ProductStatus::Active,
+    );
+    insert_batch(
+        &conn,
+        undated_restock,
+        5,
+        5,
+        cents("10.00"),
+        Some(date(2026, 10, 15)),
+    );
+    insert_batch(&conn, undated_restock, 10, 10, cents("10.00"), None);
+
+    let mixed_undated = get_product(&conn, undated_restock, today).unwrap().unwrap();
+    assert_eq!(mixed_undated.on_hand, 15);
+    assert_eq!(mixed_undated.expired_on_hand, 5);
+    assert_eq!(mixed_undated.next_expiry, None);
+
+    let expired_with_undated = list_products(
+        &conn,
+        &ProductFilter {
+            expiry: Some(ExpiryFilter::Expired { as_of: today }),
+            ..Default::default()
+        },
+        today,
+    )
+    .unwrap();
+    assert_eq!(ids_of(&expired_with_undated), vec![undated_restock]);
 }
