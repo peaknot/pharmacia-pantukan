@@ -17,7 +17,7 @@ import {
 } from "pos_globals.slint";
 import { ProductListPane } from "product_list.slint";
 import { ProductInspectorPane } from "inspector.slint";
-import { ProductModal, ReceiveBatchModal } from "modals.slint";
+import { ProductModal, ReceiveBatchModal, DiscardBatchModal } from "modals.slint";
 import { PosCatalogPane } from "pos_catalog.slint";
 import { PosCartPane } from "pos_cart.slint";
 import { AddLoadModal, ResolveLoadModal, HeldSalesModal } from "pos_modals.slint";
@@ -247,6 +247,13 @@ export component MainWindow inherits Window {
     }
 
     if AppState.screen == AppScreen.inventory && InventoryState.modal == ModalKind.receive-batch : ReceiveBatchModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.inventory && InventoryState.modal == ModalKind.discard-batch : DiscardBatchModal {
         x: 0;
         y: 0;
         width: root.width;

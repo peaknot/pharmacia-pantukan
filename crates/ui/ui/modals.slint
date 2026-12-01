@@ -174,3 +174,47 @@ export component ReceiveBatchModal inherits ModalFrame {
         }
     }
 }
+
+export component DiscardBatchModal inherits ModalFrame {
+    title: "Discard expired batch";
+    card-width: 440px;
+    escape => { InventoryActions.close-modal(); }
+
+    VerticalLayout {
+        spacing: 12px;
+
+        Text {
+            text: InventoryState.discard-batch-summary;
+            font-size: 0.9375rem;
+            font-weight: 600;
+            color: Theme.ink;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: "Remaining units on this batch will be set to 0 and kept in batch history as DISCARDED.";
+            font-size: 0.8125rem;
+            color: Theme.ink-2;
+            wrap: word-wrap;
+        }
+
+        if InventoryState.form-error != "" : ErrorBox {
+            text: InventoryState.form-error;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            Button {
+                text: "Cancel";
+                clicked => { InventoryActions.close-modal(); }
+            }
+
+            confirm-discard-btn := PrimaryButton {
+                text: "Confirm discard";
+                clicked => { InventoryActions.confirm-discard-batch(); }
+            }
+        }
+    }
+}

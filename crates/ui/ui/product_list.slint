@@ -1,5 +1,5 @@
 import { LineEdit, ComboBox, ListView, Button } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, BadgeTone } from "theme.slint";
 import { StatusPill, FilterChip, PrimaryButton } from "components.slint";
 import { InventoryState, InventoryActions, ProductRow } from "globals.slint";
 
@@ -72,10 +72,24 @@ component ProductRowItem inherits Rectangle {
 
             VerticalLayout {
                 alignment: center;
+                spacing: 3px;
 
-                if root.data.expiry-text != "" : StatusPill {
-                    text: root.data.expiry-text;
-                    tone: root.data.expiry-tone;
+                if root.data.expiry-text != "" : HorizontalLayout {
+                    alignment: end;
+
+                    StatusPill {
+                        text: root.data.expiry-text;
+                        tone: root.data.expiry-tone;
+                    }
+                }
+
+                if root.data.expired-warning-text != "" : HorizontalLayout {
+                    alignment: end;
+
+                    StatusPill {
+                        text: root.data.expired-warning-text;
+                        tone: BadgeTone.danger;
+                    }
                 }
             }
         }

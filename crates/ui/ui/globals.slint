@@ -2,7 +2,7 @@ import { BadgeTone } from "theme.slint";
 
 export { BadgeTone }
 
-export enum ModalKind { none, create-product, edit-product, receive-batch }
+export enum ModalKind { none, create-product, edit-product, receive-batch, discard-batch }
 
 export struct ProductRow {
     name: string,
@@ -12,6 +12,7 @@ export struct ProductRow {
     on-hand: string,
     expiry-text: string,
     expiry-tone: BadgeTone,
+    expired-warning-text: string,
     inactive: bool,
 }
 
@@ -24,6 +25,7 @@ export struct BatchRow {
     tag-tone: BadgeTone,
     is-next-fefo: bool,
     depleted: bool,
+    can-discard: bool,
 }
 
 export struct SelectedProductDetail {
@@ -40,6 +42,7 @@ export struct SelectedProductDetail {
     on-hand: string,
     next-expiry-text: string,
     next-expiry-tone: BadgeTone,
+    expired-warning-text: string,
 }
 
 export global InventoryState {
@@ -60,6 +63,7 @@ export global InventoryState {
             on-hand: "20",
             expiry-text: "Exp 2026-12-01",
             expiry-tone: BadgeTone.warn,
+            expired-warning-text: "",
             inactive: false,
         },
         {
@@ -67,9 +71,10 @@ export global InventoryState {
             subtitle: "Amoxil · 250 mg cap",
             category-label: "Medicine",
             price: "₱10.00",
-            on-hand: "4",
-            expiry-text: "Expired 2026-10-01",
-            expiry-tone: BadgeTone.danger,
+            on-hand: "24",
+            expiry-text: "Exp 2027-06-01",
+            expiry-tone: BadgeTone.good,
+            expired-warning-text: "4 expired",
             inactive: false,
         },
         {
@@ -80,6 +85,7 @@ export global InventoryState {
             on-hand: "15",
             expiry-text: "Exp 2027-02-15",
             expiry-tone: BadgeTone.good,
+            expired-warning-text: "",
             inactive: false,
         },
         {
@@ -90,6 +96,7 @@ export global InventoryState {
             on-hand: "0",
             expiry-text: "Out of stock",
             expiry-tone: BadgeTone.neutral,
+            expired-warning-text: "",
             inactive: false,
         },
     ];
@@ -109,8 +116,20 @@ export global InventoryState {
         on-hand: "20",
         next-expiry-text: "2026-12-01",
         next-expiry-tone: BadgeTone.warn,
+        expired-warning-text: "",
     };
     in property <[BatchRow]> batches: [
+        {
+            qty-text: "4 / 4",
+            unit-cost: "₱7.00/unit (₱28.00)",
+            expiry-text: "Exp 2026-10-01",
+            received-text: "Received 2026-08-29",
+            tag-text: "EXPIRED",
+            tag-tone: BadgeTone.danger,
+            is-next-fefo: false,
+            depleted: false,
+            can-discard: true,
+        },
         {
             qty-text: "12 / 20",
             unit-cost: "₱3.50/unit (₱70.00)",
@@ -120,6 +139,7 @@ export global InventoryState {
             tag-tone: BadgeTone.good,
             is-next-fefo: true,
             depleted: false,
+            can-discard: false,
         },
         {
             qty-text: "8 / 15",
@@ -130,6 +150,7 @@ export global InventoryState {
             tag-tone: BadgeTone.neutral,
             is-next-fefo: false,
             depleted: false,
+            can-discard: false,
         },
         {
             qty-text: "0 / 10",
@@ -140,6 +161,7 @@ export global InventoryState {
             tag-tone: BadgeTone.muted,
             is-next-fefo: false,
             depleted: true,
+            can-discard: false,
         },
     ];
 
@@ -156,6 +178,7 @@ export global InventoryState {
     in-out property <string> batch-qty;
     in-out property <string> batch-total-cost;
     in-out property <string> batch-expiry;
+    in property <string> discard-batch-summary;
     in property <string> form-error;
 
     // Feedback bar
@@ -174,8 +197,10 @@ export global InventoryActions {
     callback open-create-product();
     callback open-edit-product();
     callback open-receive-batch();
+    callback open-discard-batch(int);
     callback close-modal();
     callback submit-product-form();
     callback submit-batch-form();
+    callback confirm-discard-batch();
     callback dismiss-banner();
 }

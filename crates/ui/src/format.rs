@@ -309,7 +309,8 @@ pub fn format_subtitle(product: &Product) -> SharedString {
 }
 
 pub fn to_product_row(item: &ProductWithStock, today: NaiveDate) -> ProductRow {
-    let (expiry_text, expiry_tone) = format_expiry_status(item.on_hand, item.next_expiry, today, true);
+    let (expiry_text, expiry_tone, expired_warning_text) =
+        format_inventory_expiry(item, today, true);
 
     ProductRow {
         name: item.product.name.as_str().into(),
@@ -321,6 +322,7 @@ pub fn to_product_row(item: &ProductWithStock, today: NaiveDate) -> ProductRow {
         on_hand: slint::format!("{}", item.on_hand),
         expiry_text,
         expiry_tone,
+        expired_warning_text,
         inactive: item.product.status == ProductStatus::Inactive,
     }
 }
@@ -333,8 +335,8 @@ pub fn to_selected_detail(
         return SelectedProductDetail::default();
     };
 
-    let (next_expiry_text, next_expiry_tone) =
-        format_expiry_status(item.on_hand, item.next_expiry, today, false);
+    let (next_expiry_text, next_expiry_tone, expired_warning_text) =
+        format_inventory_expiry(item, today, false);
     let inactive = item.product.status == ProductStatus::Inactive;
 
     SelectedProductDetail {
@@ -355,6 +357,7 @@ pub fn to_selected_detail(
         on_hand: slint::format!("{}", item.on_hand),
         next_expiry_text,
         next_expiry_tone,
+        expired_warning_text,
     }
 }
 
@@ -369,8 +372,11 @@ pub fn to_batch_rows(
             let depleted = batch.qty_on_hand == 0;
             let is_next_fefo = !depleted && Some(batch.id) == next_fefo;
             let is_expired = !depleted && batch.expiry.is_some_and(|d| d < today);
+            let can_discard = is_expired;
 
-            let (tag_text, tag_tone) = if depleted {
+            let (tag_text, tag_tone) = if batch.discarded.is_some() {
+                ("DISCARDED", BadgeTone::Muted)
+            } else if depleted {
                 ("DEPLETED", BadgeTone::Muted)
             } else if is_next_fefo {
                 ("NEXT FEFO", BadgeTone::Good)
@@ -385,15 +391,25 @@ pub fn to_batch_rows(
                 None => "No expiry".into(),
             };
 
+            let received_text = match batch.discarded {
+                Some(d) => slint::format!(
+                    "Received {} · Discarded {}",
+                    batch.received_at.date_naive(),
+                    d.qty
+                ),
+                None => slint::format!("Received {}", batch.received_at.date_naive()),
+            };
+
             BatchRow {
                 qty_text: slint::format!("{} / {}", batch.qty_on_hand, batch.qty_received),
                 unit_cost: slint::format!("{}/unit ({})", batch.unit_cost, batch.total_cost),
                 expiry_text,
-                received_text: slint::format!("Received {}", batch.received_at.date_naive()),
+                received_text,
                 tag_text: tag_text.into(),
                 tag_tone,
                 is_next_fefo,
                 depleted,
+                can_discard,
             }
         })
         .collect()
@@ -411,6 +427,28 @@ fn category_label(category: &Category) -> &'static str {
         Category::Food => "Food",
         Category::Beverage => "Beverage",
         Category::Misc => "Misc",
+    }
+}
+
+fn format_inventory_expiry(
+    item: &ProductWithStock,
+    today: NaiveDate,
+    prefix_exp: bool,
+) -> (SharedString, BadgeTone, SharedString) {
+    let sellable_on_hand = item.on_hand.saturating_sub(item.expired_on_hand);
+    if sellable_on_hand > 0 {
+        let (text, tone) =
+            format_expiry_status(sellable_on_hand, item.next_expiry, today, prefix_exp);
+        let warning = if item.expired_on_hand > 0 {
+            slint::format!("{} expired", item.expired_on_hand)
+        } else {
+            SharedString::new()
+        };
+        (text, tone, warning)
+    } else {
+        let (text, tone) =
+            format_expiry_status(item.on_hand, item.next_expiry, today, prefix_exp);
+        (text, tone, SharedString::new())
     }
 }
 
@@ -633,6 +671,7 @@ mod tests {
                 unit_cost: Some(cents("3.50")),
                 price: Some(cents("5.00")),
                 on_hand: 20,
+                expired_on_hand: 0,
                 next_expiry: Some(d(2026, 12, 27)),
             },
             today,
@@ -640,6 +679,7 @@ mod tests {
         assert_eq!(soon.price, "₱5.00");
         assert_eq!(soon.expiry_text, "Exp 2026-12-27");
         assert_eq!(soon.expiry_tone, BadgeTone::Warn);
+        assert_eq!(soon.expired_warning_text, "");
 
         let good = to_product_row(
             &ProductWithStock {
@@ -647,12 +687,14 @@ mod tests {
                 unit_cost: Some(cents("3.50")),
                 price: Some(cents("5.00")),
                 on_hand: 20,
+                expired_on_hand: 0,
                 next_expiry: Some(d(2026, 12, 28)),
             },
             today,
         );
         assert_eq!(good.expiry_text, "Exp 2026-12-28");
         assert_eq!(good.expiry_tone, BadgeTone::Good);
+        assert_eq!(good.expired_warning_text, "");
 
         let expired_item = ProductWithStock {
             product: Product {
@@ -662,11 +704,13 @@ mod tests {
             unit_cost: Some(cents("3.50")),
             price: Some(cents("4.50")),
             on_hand: 4,
+            expired_on_hand: 4,
             next_expiry: Some(d(2026, 11, 26)),
         };
         let expired = to_product_row(&expired_item, today);
         assert_eq!(expired.expiry_text, "Expired 2026-11-26");
         assert_eq!(expired.expiry_tone, BadgeTone::Danger);
+        assert_eq!(expired.expired_warning_text, "");
 
         let detail = to_selected_detail(Some(&expired_item), today);
         assert!(detail.has_selection);
@@ -676,6 +720,46 @@ mod tests {
         assert!(detail.has_price_override);
         assert_eq!(detail.next_expiry_text, "Expired 2026-11-26");
         assert_eq!(detail.next_expiry_tone, BadgeTone::Danger);
+        assert_eq!(detail.expired_warning_text, "");
+
+        // Mixed dated valid + expired shows valid FEFO expiry plus "<N> expired" warning.
+        let mixed_dated_item = ProductWithStock {
+            product: med.clone(),
+            unit_cost: Some(cents("7.00")),
+            price: Some(cents("10.00")),
+            on_hand: 24,
+            expired_on_hand: 4,
+            next_expiry: Some(d(2027, 6, 1)),
+        };
+        let mixed_dated_row = to_product_row(&mixed_dated_item, today);
+        assert_eq!(mixed_dated_row.on_hand, "24");
+        assert_eq!(mixed_dated_row.expiry_text, "Exp 2027-06-01");
+        assert_eq!(mixed_dated_row.expiry_tone, BadgeTone::Good);
+        assert_eq!(mixed_dated_row.expired_warning_text, "4 expired");
+
+        let mixed_dated_detail = to_selected_detail(Some(&mixed_dated_item), today);
+        assert_eq!(mixed_dated_detail.next_expiry_text, "2027-06-01");
+        assert_eq!(mixed_dated_detail.next_expiry_tone, BadgeTone::Good);
+        assert_eq!(mixed_dated_detail.expired_warning_text, "4 expired");
+
+        // Mixed undated valid + expired shows "No expiry" plus "<N> expired" warning.
+        let mixed_undated_item = ProductWithStock {
+            product: med.clone(),
+            unit_cost: Some(cents("7.00")),
+            price: Some(cents("10.00")),
+            on_hand: 14,
+            expired_on_hand: 4,
+            next_expiry: None,
+        };
+        let mixed_undated_row = to_product_row(&mixed_undated_item, today);
+        assert_eq!(mixed_undated_row.expiry_text, "No expiry");
+        assert_eq!(mixed_undated_row.expiry_tone, BadgeTone::Neutral);
+        assert_eq!(mixed_undated_row.expired_warning_text, "4 expired");
+
+        let mixed_undated_detail = to_selected_detail(Some(&mixed_undated_item), today);
+        assert_eq!(mixed_undated_detail.next_expiry_text, "No expiry");
+        assert_eq!(mixed_undated_detail.next_expiry_tone, BadgeTone::Neutral);
+        assert_eq!(mixed_undated_detail.expired_warning_text, "4 expired");
 
         // Unstocked product with no override shows em-dash for unit cost and selling price.
         let unstocked = ProductWithStock {
@@ -683,24 +767,29 @@ mod tests {
             unit_cost: None,
             price: None,
             on_hand: 0,
+            expired_on_hand: 0,
             next_expiry: None,
         };
         let oos = to_product_row(&unstocked, today);
         assert_eq!(oos.price, "—");
         assert_eq!(oos.expiry_text, "Out of stock");
         assert_eq!(oos.expiry_tone, BadgeTone::Neutral);
+        assert_eq!(oos.expired_warning_text, "");
 
         let oos_detail = to_selected_detail(Some(&unstocked), today);
         assert_eq!(oos_detail.cost, "—");
         assert_eq!(oos_detail.price, "—");
         assert_eq!(oos_detail.markup, "35.00%");
         assert!(!oos_detail.has_price_override);
+        assert_eq!(oos_detail.expired_warning_text, "");
 
         assert!(!to_selected_detail(None, today).has_selection);
     }
 
     #[test]
     fn batch_rows_mark_next_fefo_expired_and_depleted() {
+        use pharmacia_core::model::BatchDiscard;
+
         let today = d(2026, 11, 27);
         let batches = vec![
             StockBatch {
@@ -712,6 +801,7 @@ mod tests {
                 unit_cost: cents("7.00"),
                 expiry: Some(d(2026, 10, 1)),
                 received_at: ts(2026, 9, 1),
+                discarded: None,
             },
             StockBatch {
                 id: BatchId(2),
@@ -722,6 +812,7 @@ mod tests {
                 unit_cost: cents("3.50"),
                 expiry: Some(d(2026, 12, 1)),
                 received_at: ts(2026, 11, 10),
+                discarded: None,
             },
             StockBatch {
                 id: BatchId(3),
@@ -732,6 +823,7 @@ mod tests {
                 unit_cost: cents("3.60"),
                 expiry: None,
                 received_at: ts(2026, 11, 18),
+                discarded: None,
             },
             StockBatch {
                 id: BatchId(4),
@@ -742,28 +834,53 @@ mod tests {
                 unit_cost: cents("3.20"),
                 expiry: Some(d(2026, 1, 15)),
                 received_at: ts(2025, 12, 2),
+                discarded: None,
+            },
+            StockBatch {
+                id: BatchId(5),
+                product_id: ProductId(1),
+                qty_received: 10,
+                qty_on_hand: 0,
+                total_cost: cents("70.00"),
+                unit_cost: cents("7.00"),
+                expiry: Some(d(2026, 10, 1)),
+                received_at: ts(2026, 8, 20),
+                discarded: Some(BatchDiscard {
+                    qty: 4,
+                    discarded_at: ts(2026, 11, 27),
+                }),
             },
         ];
 
         let rows = to_batch_rows(&batches, Some(BatchId(2)), today);
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
 
         assert_eq!(rows[0].tag_text, "EXPIRED");
         assert_eq!(rows[0].tag_tone, BadgeTone::Danger);
         assert!(!rows[0].is_next_fefo);
+        assert!(rows[0].can_discard);
 
         assert_eq!(rows[1].qty_text, "12 / 20");
         assert_eq!(rows[1].unit_cost, "₱3.50/unit (₱70.00)");
         assert_eq!(rows[1].tag_text, "NEXT FEFO");
         assert_eq!(rows[1].tag_tone, BadgeTone::Good);
         assert!(rows[1].is_next_fefo);
+        assert!(!rows[1].can_discard);
 
         assert_eq!(rows[2].expiry_text, "No expiry");
         assert_eq!(rows[2].tag_text, "");
+        assert!(!rows[2].can_discard);
 
         assert_eq!(rows[3].tag_text, "DEPLETED");
         assert_eq!(rows[3].tag_tone, BadgeTone::Muted);
         assert!(rows[3].depleted);
+        assert!(!rows[3].can_discard);
+
+        assert_eq!(rows[4].tag_text, "DISCARDED");
+        assert_eq!(rows[4].tag_tone, BadgeTone::Muted);
+        assert!(rows[4].depleted);
+        assert!(!rows[4].can_discard);
+        assert_eq!(rows[4].received_text, "Received 2026-08-20 · Discarded 4");
     }
 
     #[test]

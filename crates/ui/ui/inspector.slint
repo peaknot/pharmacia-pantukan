@@ -157,6 +157,11 @@ export component ProductInspectorPane inherits Rectangle {
 
                     Rectangle { horizontal-stretch: 1; }
 
+                    if InventoryState.detail.expired-warning-text != "" : StatusPill {
+                        text: InventoryState.detail.expired-warning-text;
+                        tone: BadgeTone.danger;
+                    }
+
                     StatusPill {
                         text: InventoryState.detail.next-expiry-text;
                         tone: InventoryState.detail.next-expiry-tone;
@@ -187,8 +192,8 @@ export component ProductInspectorPane inherits Rectangle {
         if InventoryState.batches.length > 0 : ListView {
             vertical-stretch: 1;
 
-            for batch in InventoryState.batches : Rectangle {
-                height: 68px;
+            for batch[batch-idx] in InventoryState.batches : Rectangle {
+                height: max(68px, row-layout.preferred-height + 12px);
 
                 Rectangle {
                     x: 0;
@@ -199,7 +204,7 @@ export component ProductInspectorPane inherits Rectangle {
                     background: batch.is-next-fefo ? Theme.accent : transparent;
                 }
 
-                HorizontalLayout {
+                row-layout := HorizontalLayout {
                     padding-left: 16px;
                     padding-right: 4px;
                     spacing: 8px;
@@ -233,10 +238,24 @@ export component ProductInspectorPane inherits Rectangle {
 
                     VerticalLayout {
                         alignment: center;
+                        spacing: 4px;
 
-                        if batch.tag-text != "" : StatusPill {
-                            text: batch.tag-text;
-                            tone: batch.tag-tone;
+                        if batch.tag-text != "" : HorizontalLayout {
+                            alignment: end;
+
+                            StatusPill {
+                                text: batch.tag-text;
+                                tone: batch.tag-tone;
+                            }
+                        }
+
+                        if batch.can-discard : HorizontalLayout {
+                            alignment: end;
+
+                            Button {
+                                text: "Discard";
+                                clicked => { InventoryActions.open-discard-batch(batch-idx); }
+                            }
                         }
                     }
                 }
