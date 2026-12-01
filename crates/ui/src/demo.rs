@@ -1,13 +1,108 @@
 use chrono::{DateTime, Days, Duration, NaiveDate, Utc};
+use pharmacia_core::db::DbError;
+use pharmacia_core::db::operations::eload::{ELoadOpError, create_promo, set_markup};
 use pharmacia_core::db::operations::product::{
     ProductOpError, create_product, receive_stock_batch,
 };
 use pharmacia_core::model::{
-    Category, Drug, MarkupRate, NewProduct, NewStockBatch, PriceCents, ProductId, ProductStatus,
+    Category, Drug, LoadBrand, MarkupRate, Network, NewProduct, NewPromo, NewStockBatch,
+    PriceCents, ProductId, ProductStatus,
 };
 use rusqlite::{Connection, params};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum DemoError {
+    #[error(transparent)]
+    Product(#[from] ProductOpError),
+    #[error(transparent)]
+    ELoad(#[from] ELoadOpError),
+    #[error(transparent)]
+    Db(#[from] DbError),
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+}
 
 pub fn seed_demo_if_empty(
+    conn: &mut Connection,
+    now: DateTime<Utc>,
+) -> Result<bool, DemoError> {
+    let seeded_products = seed_products_if_empty(conn, now)?;
+    let seeded_eload = seed_eload_if_empty(conn)?;
+    Ok(seeded_products || seeded_eload)
+}
+
+fn seed_eload_if_empty(conn: &mut Connection) -> Result<bool, DemoError> {
+    let existing: i64 =
+        conn.query_row("SELECT COUNT(*) FROM eload_promo", [], |row| row.get(0))?;
+    if existing > 0 {
+        return Ok(false);
+    }
+
+    set_markup(conn, Network::Smart, pct("4"))?;
+    set_markup(conn, Network::Globe, pct("4"))?;
+
+    let promos = [
+        (
+            LoadBrand::Smart,
+            "GIGA50",
+            Some("2GB + unli all-net texts, 3 days"),
+            "50.00",
+            "53.00",
+            ProductStatus::Active,
+        ),
+        (
+            LoadBrand::Tnt,
+            "SURFSAYA20",
+            Some("200MB + unli TNT/Smart calls, 3 days"),
+            "20.00",
+            "22.00",
+            ProductStatus::Active,
+        ),
+        (
+            LoadBrand::Globe,
+            "GO50",
+            Some("5GB all-access data, 3 days"),
+            "50.00",
+            "53.00",
+            ProductStatus::Active,
+        ),
+        (
+            LoadBrand::Tm,
+            "EZ50",
+            Some("2GB + unli texts, 3 days"),
+            "50.00",
+            "52.00",
+            ProductStatus::Active,
+        ),
+        (
+            LoadBrand::Globe,
+            "GO90_OLD",
+            Some("Retired promo"),
+            "90.00",
+            "93.00",
+            ProductStatus::Inactive,
+        ),
+    ];
+
+    for (brand, code, description, load_amount, price, status) in promos {
+        create_promo(
+            conn,
+            NewPromo {
+                brand,
+                code: code.to_owned(),
+                description: description.map(ToOwned::to_owned),
+                load_amount: cents(load_amount),
+                price: cents(price),
+                status,
+            },
+        )?;
+    }
+
+    Ok(true)
+}
+
+fn seed_products_if_empty(
     conn: &mut Connection,
     now: DateTime<Utc>,
 ) -> Result<bool, ProductOpError> {
@@ -237,8 +332,9 @@ fn add_batch(
 mod tests {
     use chrono::TimeZone;
     use pharmacia_core::db::open_in_memory;
+    use pharmacia_core::db::operations::eload::{list_markups, list_promos};
     use pharmacia_core::db::operations::list::list_products;
-    use pharmacia_core::model::ProductFilter;
+    use pharmacia_core::model::{NetworkMarkup, ProductFilter, PromoFilter};
 
     use super::*;
 
@@ -290,5 +386,37 @@ mod tests {
         .unwrap()
         .len();
         assert_eq!(second_count, first_count);
+
+        assert_eq!(
+            list_markups(&conn).unwrap(),
+            vec![
+                NetworkMarkup {
+                    network: Network::Globe,
+                    markup: pct("4"),
+                },
+                NetworkMarkup {
+                    network: Network::Smart,
+                    markup: pct("4"),
+                },
+            ]
+        );
+
+        let active_promos = list_promos(&conn, &PromoFilter::default()).unwrap();
+        let active_codes: Vec<&str> = active_promos.iter().map(|p| p.code.as_str()).collect();
+        assert_eq!(
+            active_codes,
+            vec!["GO50", "GIGA50", "EZ50", "SURFSAYA20"]
+        );
+
+        let inactive_promos = list_promos(
+            &conn,
+            &PromoFilter {
+                status: Some(ProductStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(inactive_promos.len(), 1);
+        assert_eq!(inactive_promos[0].code, "GO90_OLD");
     }
 }

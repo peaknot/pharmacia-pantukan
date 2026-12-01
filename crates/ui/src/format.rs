@@ -2,12 +2,12 @@ use chrono::{Days, NaiveDate};
 use pharmacia_core::decimal::DecimalParseErr;
 use pharmacia_core::logic::product::validate_new_product;
 use pharmacia_core::model::{
-    BatchId, Category, CategoryKind, Drug, MarkupRate, NewProduct, PriceCents, Product,
-    ProductStatus, ProductWithStock, StockBatch,
+    BatchId, Category, CategoryKind, Drug, LoadBrand, MarkupRate, NewProduct, PhoneNumber,
+    PriceCents, Product, ProductStatus, ProductWithStock, SellableProduct, StockBatch,
 };
 use slint::SharedString;
 
-use crate::{BadgeTone, BatchRow, ProductRow, SelectedProductDetail};
+use crate::{BadgeTone, BatchRow, PosProductRow, ProductRow, SelectedProductDetail};
 
 pub const EXPIRING_SOON_DAYS: u64 = 30;
 
@@ -91,7 +91,7 @@ pub fn format_price_editable(price: PriceCents) -> SharedString {
 
 pub fn format_markup_editable(rate: MarkupRate) -> SharedString {
     let bp = rate.basis_point();
-    if bp % 100 == 0 {
+    if bp.is_multiple_of(100) {
         slint::format!("{}", bp / 100)
     } else {
         slint::format!("{}.{:02}", bp / 100, bp % 100)
@@ -203,6 +203,93 @@ pub fn parse_batch_form(
     };
 
     Ok((qty, total_cost, expiry))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CashEvaluation {
+    Exact,
+    Change(PriceCents),
+    Short(PriceCents),
+    Invalid(String),
+}
+
+pub fn to_pos_product_row(item: &SellableProduct, today: NaiveDate) -> PosProductRow {
+    let (stock_pill_text, stock_pill_tone) =
+        if item.sellable_on_hand == 0 && item.expired_on_hand > 0 {
+            (
+                slint::format!("{} expired", item.expired_on_hand),
+                BadgeTone::Danger,
+            )
+        } else {
+            format_expiry_status(item.sellable_on_hand, item.next_sellable_expiry, today, true)
+        };
+
+    PosProductRow {
+        name: item.product.name.as_str().into(),
+        subtitle: format_subtitle(&item.product),
+        category_label: category_label(&item.product.category).into(),
+        price: item
+            .price
+            .map_or_else(|| "—".into(), |p| p.to_string().into()),
+        sellable_text: slint::format!("{}", item.sellable_on_hand),
+        stock_pill_text,
+        stock_pill_tone,
+        can_add: item.sellable_on_hand > 0 && item.price.is_some(),
+    }
+}
+
+pub fn load_brand_from_index(index: i32) -> Result<LoadBrand, String> {
+    match index {
+        0 => Ok(LoadBrand::Smart),
+        1 => Ok(LoadBrand::Tnt),
+        2 => Ok(LoadBrand::Globe),
+        3 => Ok(LoadBrand::Tm),
+        _ => Err("Select a valid e-load brand.".to_owned()),
+    }
+}
+
+pub fn load_brand_label(brand: LoadBrand) -> &'static str {
+    match brand {
+        LoadBrand::Smart => "Smart",
+        LoadBrand::Tnt => "TNT",
+        LoadBrand::Globe => "Globe",
+        LoadBrand::Tm => "TM",
+    }
+}
+
+pub fn evaluate_cash(total: PriceCents, cash_raw: &str) -> CashEvaluation {
+    if cash_raw.trim().is_empty() {
+        return CashEvaluation::Exact;
+    }
+
+    let cash = match parse_price_field("Cash received", cash_raw) {
+        Ok(c) => c,
+        Err(msg) => return CashEvaluation::Invalid(msg),
+    };
+
+    if cash.cents() >= total.cents() {
+        CashEvaluation::Change(PriceCents::from_cents(cash.cents() - total.cents()))
+    } else {
+        CashEvaluation::Short(PriceCents::from_cents(total.cents() - cash.cents()))
+    }
+}
+
+pub fn parse_promo_phone(phone_raw: &str) -> Result<PhoneNumber, String> {
+    PhoneNumber::parse(phone_raw).map_err(|err| err.to_string())
+}
+
+pub fn parse_regular_load_form(
+    brand_idx: i32,
+    phone_raw: &str,
+    amount_raw: &str,
+) -> Result<(LoadBrand, PhoneNumber, PriceCents), String> {
+    let brand = load_brand_from_index(brand_idx)?;
+    let recipient = parse_promo_phone(phone_raw)?;
+    let amount = parse_price_field("Load amount", amount_raw)?;
+    if amount == PriceCents::ZERO {
+        return Err("Load amount must be greater than zero.".to_owned());
+    }
+    Ok((brand, recipient, amount))
 }
 
 pub fn format_subtitle(product: &Product) -> SharedString {
@@ -677,5 +764,125 @@ mod tests {
         assert_eq!(rows[3].tag_text, "DEPLETED");
         assert_eq!(rows[3].tag_tone, BadgeTone::Muted);
         assert!(rows[3].depleted);
+    }
+
+    #[test]
+    fn pos_product_row_handles_sellable_expired_only_and_unpriced() {
+        let today = d(2026, 11, 27);
+        let med = Product {
+            id: ProductId(1),
+            name: "Paracetamol".into(),
+            size: Some("10s".into()),
+            markup: pct("35"),
+            price_override: None,
+            category: Category::Medicine(Drug {
+                brand_name: Some("Biogesic".into()),
+                strength: Some("500 mg tab".into()),
+            }),
+            status: ProductStatus::Active,
+        };
+
+        let sellable = to_pos_product_row(
+            &SellableProduct {
+                product: med.clone(),
+                unit_cost: Some(cents("3.50")),
+                price: Some(cents("5.00")),
+                sellable_on_hand: 35,
+                expired_on_hand: 0,
+                next_sellable_expiry: Some(d(2026, 12, 1)),
+            },
+            today,
+        );
+        assert_eq!(sellable.price, "₱5.00");
+        assert_eq!(sellable.sellable_text, "35");
+        assert_eq!(sellable.stock_pill_text, "Exp 2026-12-01");
+        assert_eq!(sellable.stock_pill_tone, BadgeTone::Warn);
+        assert!(sellable.can_add);
+
+        // Expired-only product keeps fallback price but cannot be added in POS.
+        let expired_only = to_pos_product_row(
+            &SellableProduct {
+                product: med.clone(),
+                unit_cost: Some(cents("7.00")),
+                price: Some(cents("10.00")),
+                sellable_on_hand: 0,
+                expired_on_hand: 4,
+                next_sellable_expiry: None,
+            },
+            today,
+        );
+        assert_eq!(expired_only.price, "₱10.00");
+        assert_eq!(expired_only.sellable_text, "0");
+        assert_eq!(expired_only.stock_pill_text, "4 expired");
+        assert_eq!(expired_only.stock_pill_tone, BadgeTone::Danger);
+        assert!(!expired_only.can_add);
+
+        let unstocked = to_pos_product_row(
+            &SellableProduct {
+                product: med,
+                unit_cost: None,
+                price: None,
+                sellable_on_hand: 0,
+                expired_on_hand: 0,
+                next_sellable_expiry: None,
+            },
+            today,
+        );
+        assert_eq!(unstocked.price, "—");
+        assert_eq!(unstocked.stock_pill_text, "Out of stock");
+        assert_eq!(unstocked.stock_pill_tone, BadgeTone::Neutral);
+        assert!(!unstocked.can_add);
+    }
+
+    #[test]
+    fn cash_and_eload_parsers_validate_inputs_and_change() {
+        assert_eq!(
+            evaluate_cash(cents("62.00"), "   "),
+            CashEvaluation::Exact
+        );
+        assert_eq!(
+            evaluate_cash(cents("62.00"), "₱100"),
+            CashEvaluation::Change(cents("38.00"))
+        );
+        assert_eq!(
+            evaluate_cash(cents("62.00"), "62.00"),
+            CashEvaluation::Change(PriceCents::ZERO)
+        );
+        assert_eq!(
+            evaluate_cash(cents("62.00"), "50"),
+            CashEvaluation::Short(cents("12.00"))
+        );
+        assert!(matches!(
+            evaluate_cash(cents("62.00"), "abc"),
+            CashEvaluation::Invalid(_)
+        ));
+
+        assert_eq!(load_brand_from_index(0), Ok(LoadBrand::Smart));
+        assert_eq!(load_brand_from_index(1), Ok(LoadBrand::Tnt));
+        assert_eq!(load_brand_from_index(2), Ok(LoadBrand::Globe));
+        assert_eq!(load_brand_from_index(3), Ok(LoadBrand::Tm));
+        assert!(load_brand_from_index(9).is_err());
+
+        assert_eq!(load_brand_label(LoadBrand::Smart), "Smart");
+        assert_eq!(load_brand_label(LoadBrand::Tnt), "TNT");
+        assert_eq!(load_brand_label(LoadBrand::Globe), "Globe");
+        assert_eq!(load_brand_label(LoadBrand::Tm), "TM");
+
+        assert_eq!(
+            parse_promo_phone("+63918 123 4567").unwrap().as_str(),
+            "09181234567"
+        );
+        assert!(parse_promo_phone("12345").is_err());
+
+        assert_eq!(
+            parse_regular_load_form(1, "09181234567", "₱50").unwrap(),
+            (
+                LoadBrand::Tnt,
+                PhoneNumber::parse("09181234567").unwrap(),
+                cents("50.00")
+            )
+        );
+        assert!(parse_regular_load_form(0, "09181234567", "0").is_err());
+        assert!(parse_regular_load_form(0, "bad-phone", "50").is_err());
     }
 }

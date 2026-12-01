@@ -1,0 +1,1226 @@
+#![allow(dead_code)]
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use chrono::{DateTime, Utc};
+use pharmacia_core::db::DbError;
+use pharmacia_core::db::operations::eload::{list_markups, list_promos};
+use pharmacia_core::db::operations::product::{
+    get_product, list_product_batches, list_sellable_products,
+};
+use pharmacia_core::db::operations::sale::{
+    self, add_goods, add_load, cancel_sale, complete_sale, create_sale, get_sale, list_sales,
+    pause_sale, remove_goods, remove_load, resolve_load, resume_sale, set_goods_qty,
+};
+use pharmacia_core::logic;
+use pharmacia_core::logic::eload::{checked_regular_load_price, markup_for_brand};
+use pharmacia_core::logic::stock::{expired_qty, next_sellable_expiry, sellable_qty};
+use pharmacia_core::model::{
+    LoadKind, LoadOutcome, LoadStatus, NetworkMarkup, NewELoadLine, PriceCents, ProductId,
+    ProductStatus, Promo, PromoFilter, PromoId, Sale, SaleFilter, SaleId, SaleStatus,
+    SaleStatusKind, SaleSummary, SellableProduct,
+};
+use rusqlite::Connection;
+use slint::SharedString;
+
+use crate::SharedConn;
+use crate::format::{
+    CashEvaluation, evaluate_cash, filter_category_from_index, format_subtitle,
+    load_brand_from_index, load_brand_label, parse_promo_phone, parse_regular_load_form,
+    to_pos_product_row,
+};
+use crate::{
+    BadgeTone, CartGoodsRow, CartLoadRow, HeldSaleRow, PosProductRow, PromoOptionRow,
+};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PosSnapshot {
+    pub products: Vec<PosProductRow>,
+    pub sale_label: SharedString,
+    pub sale_status_text: SharedString,
+    pub sale_status_tone: BadgeTone,
+    pub has_active_sale: bool,
+    pub is_paused: bool,
+    pub can_hold: bool,
+    pub can_cancel: bool,
+    pub can_complete: bool,
+    pub checkout_hint: SharedString,
+    pub goods: Vec<CartGoodsRow>,
+    pub loads: Vec<CartLoadRow>,
+    pub held_count: i32,
+    pub total_text: SharedString,
+    pub change_text: SharedString,
+    pub change_tone: BadgeTone,
+    pub promos: Vec<PromoOptionRow>,
+    pub held_sales: Vec<HeldSaleRow>,
+}
+
+pub struct PosController {
+    conn: SharedConn,
+    query: String,
+    category_index: i32,
+    load_brand_index: i32,
+    cash_input: String,
+    catalog: Vec<SellableProduct>,
+    markups: Vec<NetworkMarkup>,
+    all_promos: HashMap<PromoId, Promo>,
+    brand_promos: Vec<Promo>,
+    current_sale: Option<Sale>,
+    cart_products: HashMap<ProductId, SellableProduct>,
+    held_summaries: Vec<SaleSummary>,
+    clock: fn() -> DateTime<Utc>,
+}
+
+impl PosController {
+    pub fn new(conn: SharedConn) -> Result<Self, DbError> {
+        Self::with_clock(conn, Utc::now)
+    }
+
+    pub fn from_connection(conn: Connection) -> Result<Self, DbError> {
+        Self::new(Rc::new(RefCell::new(conn)))
+    }
+
+    pub fn with_clock(conn: SharedConn, clock: fn() -> DateTime<Utc>) -> Result<Self, DbError> {
+        let mut ctrl = Self {
+            conn,
+            query: String::new(),
+            category_index: 0,
+            load_brand_index: 0,
+            cash_input: String::new(),
+            catalog: Vec::new(),
+            markups: Vec::new(),
+            all_promos: HashMap::new(),
+            brand_promos: Vec::new(),
+            current_sale: None,
+            cart_products: HashMap::new(),
+            held_summaries: Vec::new(),
+            clock,
+        };
+
+        {
+            let conn_ref = ctrl.conn.borrow();
+            let ongoing = list_sales(
+                &conn_ref,
+                &SaleFilter {
+                    statuses: Some(vec![SaleStatusKind::OnGoing]),
+                    ..Default::default()
+                },
+            )?;
+            if let Some(newest) = ongoing.first() {
+                ctrl.current_sale = get_sale(&conn_ref, newest.id)?;
+            }
+        }
+
+        ctrl.refresh()?;
+        Ok(ctrl)
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn category_index(&self) -> i32 {
+        self.category_index
+    }
+
+    pub fn load_brand_index(&self) -> i32 {
+        self.load_brand_index
+    }
+
+    pub fn cash_input(&self) -> &str {
+        &self.cash_input
+    }
+
+    pub fn set_query(&mut self, query: String) -> Result<(), DbError> {
+        self.query = query;
+        self.refresh()
+    }
+
+    pub fn set_category_index(&mut self, index: i32) -> Result<(), DbError> {
+        self.category_index = index;
+        self.refresh()
+    }
+
+    pub fn clear_filters(&mut self) -> Result<(), DbError> {
+        self.query.clear();
+        self.category_index = 0;
+        self.refresh()
+    }
+
+    pub fn set_load_brand_index(&mut self, index: i32) -> Result<(), String> {
+        load_brand_from_index(index)?;
+        self.load_brand_index = index;
+        self.sync_brand_promos();
+        Ok(())
+    }
+
+    pub fn set_cash_input(&mut self, cash: String) {
+        self.cash_input = cash;
+    }
+
+    pub fn regular_price_preview(&self, amount_raw: &str) -> SharedString {
+        let cleaned = amount_raw.trim().strip_prefix('₱').unwrap_or(amount_raw).trim();
+        let Some(amount) = PriceCents::try_from(cleaned)
+            .ok()
+            .filter(|&a| a > PriceCents::ZERO)
+        else {
+            return "—".into();
+        };
+        let Ok(brand) = load_brand_from_index(self.load_brand_index) else {
+            return "—".into();
+        };
+        let rate = markup_for_brand(&self.markups, brand);
+        checked_regular_load_price(rate, amount).map_or_else(|| "—".into(), |p| p.to_string().into())
+    }
+
+    pub fn load_summary_for_row(&self, row: usize) -> Option<SharedString> {
+        let sale = self.current_sale.as_ref()?;
+        let line = sale.loads.get(row)?;
+        let brand = load_brand_label(line.brand);
+        let desc = self.describe_load_kind(line.kind);
+        Some(slint::format!(
+            "{brand} · {desc} → {} ({})",
+            line.recipient,
+            line.price
+        ))
+    }
+
+    pub fn refresh(&mut self) -> Result<(), DbError> {
+        let today = (self.clock)().date_naive();
+        let trimmed = self.query.trim();
+        let query_opt = (!trimmed.is_empty()).then_some(trimmed);
+        let category = filter_category_from_index(self.category_index);
+
+        {
+            let conn = self.conn.borrow();
+            self.catalog = list_sellable_products(&conn, query_opt, category, today)?;
+            self.markups = list_markups(&conn)?;
+
+            let promos = list_promos(
+                &conn,
+                &PromoFilter {
+                    brand: None,
+                    status: None,
+                    query: None,
+                },
+            )?;
+            self.all_promos = promos.into_iter().map(|p| (p.id, p)).collect();
+
+            if let Some(sale) = self.current_sale.as_ref() {
+                self.current_sale = get_sale(&conn, sale.id)?;
+            }
+
+            let current_id = self.current_sale.as_ref().map(|s| s.id);
+            let open_sales = list_sales(
+                &conn,
+                &SaleFilter {
+                    statuses: Some(vec![SaleStatusKind::OnGoing, SaleStatusKind::Paused]),
+                    ..Default::default()
+                },
+            )?;
+            self.held_summaries = open_sales
+                .into_iter()
+                .filter(|summary| Some(summary.id) != current_id)
+                .collect();
+
+            self.cart_products.clear();
+            if let Some(sale) = self.current_sale.as_ref() {
+                for line in &sale.goods {
+                    if let Some(item) = self.catalog.iter().find(|p| p.product.id == line.product_id) {
+                        self.cart_products.insert(line.product_id, item.clone());
+                    } else if let Some(with_stock) = get_product(&conn, line.product_id, today)? {
+                        let batches = list_product_batches(&conn, line.product_id)?;
+                        let sellable = SellableProduct {
+                            product: with_stock.product,
+                            unit_cost: with_stock.unit_cost,
+                            price: with_stock.price,
+                            sellable_on_hand: sellable_qty(&batches, line.product_id, today),
+                            expired_on_hand: expired_qty(&batches, line.product_id, today),
+                            next_sellable_expiry: next_sellable_expiry(
+                                &batches,
+                                line.product_id,
+                                today,
+                            ),
+                        };
+                        self.cart_products.insert(line.product_id, sellable);
+                    }
+                }
+            }
+        }
+
+        self.sync_brand_promos();
+        Ok(())
+    }
+
+    pub fn add_product_row(&mut self, row: usize) -> Result<(), String> {
+        if self.is_paused() {
+            return Err("Sale is paused; resume before editing.".to_owned());
+        }
+        let item = self
+            .catalog
+            .get(row)
+            .ok_or_else(|| "Select a valid product row.".to_owned())?
+            .clone();
+
+        if item.sellable_on_hand == 0 || item.price.is_none() {
+            return Err(format!("{} has no sellable stock.", item.product.name));
+        }
+
+        let existing_qty = self
+            .current_sale
+            .as_ref()
+            .and_then(|s| s.goods.iter().find(|g| g.product_id == item.product.id))
+            .map_or(0, |g| g.qty);
+        if existing_qty >= item.sellable_on_hand {
+            return Err(format!(
+                "Only {} sellable units of {} available.",
+                item.sellable_on_hand, item.product.name
+            ));
+        }
+
+        let sale_id = self.ensure_open_sale()?;
+        let today = (self.clock)().date_naive();
+        let updated = {
+            let mut conn = self.conn.borrow_mut();
+            add_goods(&mut conn, sale_id, item.product.id, 1, today).map_err(|e| e.to_string())?
+        };
+        self.current_sale = Some(updated);
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    pub fn increment_goods_row(&mut self, row: usize) -> Result<(), String> {
+        let (sale_id, product_id, qty) = self.goods_line_target(row)?;
+        let next_qty = qty
+            .checked_add(1)
+            .ok_or_else(|| "Quantity overflow.".to_owned())?;
+        self.apply_goods_qty(sale_id, product_id, next_qty)
+    }
+
+    pub fn decrement_goods_row(&mut self, row: usize) -> Result<(), String> {
+        let (sale_id, product_id, qty) = self.goods_line_target(row)?;
+        if qty <= 1 {
+            let updated = {
+                let mut conn = self.conn.borrow_mut();
+                remove_goods(&mut conn, sale_id, product_id).map_err(|e| e.to_string())?
+            };
+            self.current_sale = Some(updated);
+            self.refresh().map_err(|e| e.to_string())
+        } else {
+            let updated = {
+                let mut conn = self.conn.borrow_mut();
+                set_goods_qty(&mut conn, sale_id, product_id, qty - 1)
+                    .map_err(|e| e.to_string())?
+            };
+            self.current_sale = Some(updated);
+            self.refresh().map_err(|e| e.to_string())
+        }
+    }
+
+    pub fn set_goods_row_qty(&mut self, row: usize, qty_raw: &str) -> Result<(), String> {
+        let (sale_id, product_id, _) = self.goods_line_target(row)?;
+        let qty: u32 = qty_raw
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| "Quantity must be a whole number greater than zero.".to_owned())?;
+        self.apply_goods_qty(sale_id, product_id, qty)
+    }
+
+    pub fn remove_goods_row(&mut self, row: usize) -> Result<(), String> {
+        let (sale_id, product_id, _) = self.goods_line_target(row)?;
+        let updated = {
+            let mut conn = self.conn.borrow_mut();
+            remove_goods(&mut conn, sale_id, product_id).map_err(|e| e.to_string())?
+        };
+        self.current_sale = Some(updated);
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    pub fn add_regular_load(&mut self, phone_raw: &str, amount_raw: &str) -> Result<(), String> {
+        if self.is_paused() {
+            return Err("Sale is paused; resume before editing.".to_owned());
+        }
+        let (brand, recipient, amount) =
+            parse_regular_load_form(self.load_brand_index, phone_raw, amount_raw)?;
+
+        let sale_id = self.ensure_open_sale()?;
+        let updated = {
+            let mut conn = self.conn.borrow_mut();
+            add_load(
+                &mut conn,
+                sale_id,
+                NewELoadLine {
+                    brand,
+                    kind: LoadKind::Regular { amount },
+                    recipient,
+                },
+            )
+            .map_err(|e| e.to_string())?
+        };
+        self.current_sale = Some(updated);
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    pub fn add_promo_load(&mut self, promo_row: usize, phone_raw: &str) -> Result<(), String> {
+        if self.is_paused() {
+            return Err("Sale is paused; resume before editing.".to_owned());
+        }
+        let promo = self
+            .brand_promos
+            .get(promo_row)
+            .ok_or_else(|| "Select a promo first.".to_owned())?
+            .clone();
+        let recipient = parse_promo_phone(phone_raw)?;
+
+        let sale_id = self.ensure_open_sale()?;
+        let updated = {
+            let mut conn = self.conn.borrow_mut();
+            add_load(
+                &mut conn,
+                sale_id,
+                NewELoadLine {
+                    brand: promo.brand,
+                    kind: LoadKind::Promo(promo.id),
+                    recipient,
+                },
+            )
+            .map_err(|e| e.to_string())?
+        };
+        self.current_sale = Some(updated);
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    pub fn resolve_load_sent(&mut self, row: usize, ref_raw: &str) -> Result<(), String> {
+        let (sale_id, line_id) = self.load_line_target(row)?;
+        let trimmed = ref_raw.trim();
+        let reference = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        let now = (self.clock)();
+        let updated = {
+            let mut conn = self.conn.borrow_mut();
+            resolve_load(
+                &mut conn,
+                sale_id,
+                line_id,
+                LoadOutcome::Sent { reference },
+                now,
+            )
+            .map_err(|e| e.to_string())?
+        };
+        self.current_sale = Some(updated);
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    pub fn resolve_load_failed(&mut self, row: usize) -> Result<(), String> {
+        let (sale_id, line_id) = self.load_line_target(row)?;
+        let now = (self.clock)();
+        let updated = {
+            let mut conn = self.conn.borrow_mut();
+            resolve_load(&mut conn, sale_id, line_id, LoadOutcome::Failed, now)
+                .map_err(|e| e.to_string())?
+        };
+        self.current_sale = Some(updated);
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    pub fn remove_load_row(&mut self, row: usize) -> Result<(), String> {
+        let (sale_id, line_id) = self.load_line_target(row)?;
+        let updated = {
+            let mut conn = self.conn.borrow_mut();
+            remove_load(&mut conn, sale_id, line_id).map_err(|e| e.to_string())?
+        };
+        self.current_sale = Some(updated);
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    pub fn hold_current_sale(&mut self) -> Result<(), String> {
+        let sale = self
+            .current_sale
+            .as_ref()
+            .ok_or_else(|| "No active sale to hold.".to_owned())?;
+        if sale.goods.is_empty() && sale.loads.is_empty() {
+            return Err("Add an item or e-load before holding a sale.".to_owned());
+        }
+        let updated = {
+            let mut conn = self.conn.borrow_mut();
+            pause_sale(&mut conn, sale.id).map_err(|e| e.to_string())?
+        };
+        self.current_sale = Some(updated);
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    pub fn resume_current_sale(&mut self) -> Result<(), String> {
+        let sale = self
+            .current_sale
+            .as_ref()
+            .ok_or_else(|| "No paused sale to resume.".to_owned())?;
+        let updated = {
+            let mut conn = self.conn.borrow_mut();
+            resume_sale(&mut conn, sale.id).map_err(|e| e.to_string())?
+        };
+        self.current_sale = Some(updated);
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    pub fn start_new_sale(&mut self) -> Result<(), String> {
+        self.park_current_sale()?;
+        self.cash_input.clear();
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    pub fn resume_held_row(&mut self, row: usize) -> Result<(), String> {
+        let summary = self
+            .held_summaries
+            .get(row)
+            .ok_or_else(|| "Select a valid held sale.".to_owned())?
+            .clone();
+
+        if self.current_sale.as_ref().is_some_and(|s| s.id == summary.id) {
+            return self.resume_current_sale();
+        }
+
+        self.park_current_sale()?;
+
+        let loaded = {
+            let mut conn = self.conn.borrow_mut();
+            match summary.status {
+                SaleStatus::Paused => resume_sale(&mut conn, summary.id).map_err(|e| e.to_string())?,
+                SaleStatus::OnGoing => get_sale(&conn, summary.id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("sale {} not found", summary.id.0))?,
+                _ => return Err("Only ongoing or paused sales can be resumed.".to_owned()),
+            }
+        };
+        self.current_sale = Some(loaded);
+        self.cash_input.clear();
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    pub fn cancel_current_sale(&mut self) -> Result<(), String> {
+        let sale = self
+            .current_sale
+            .as_ref()
+            .ok_or_else(|| "No active sale to cancel.".to_owned())?;
+        let now = (self.clock)();
+        {
+            let mut conn = self.conn.borrow_mut();
+            cancel_sale(&mut conn, sale.id, now).map_err(|e| e.to_string())?;
+        }
+        self.current_sale = None;
+        self.cash_input.clear();
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    pub fn complete_current_sale(&mut self) -> Result<SharedString, String> {
+        let sale = self
+            .current_sale
+            .as_ref()
+            .ok_or_else(|| "Add at least one product or e-load first.".to_owned())?;
+        let total = logic::sale::try_compute_total(sale)
+            .ok_or_else(|| "Sale total exceeds maximum supported amount.".to_owned())?;
+
+        let change = match evaluate_cash(total, &self.cash_input) {
+            CashEvaluation::Exact => None,
+            CashEvaluation::Change(c) => Some(c),
+            CashEvaluation::Short(s) => return Err(format!("Cash received is short by {s}.")),
+            CashEvaluation::Invalid(msg) => return Err(msg),
+        };
+
+        let now = (self.clock)();
+        let today = now.date_naive();
+        let completed = {
+            let mut conn = self.conn.borrow_mut();
+            complete_sale(&mut conn, sale.id, now, today).map_err(|e| e.to_string())?
+        };
+
+        self.current_sale = None;
+        self.cash_input.clear();
+        self.refresh().map_err(|e| e.to_string())?;
+
+        let banner = match change {
+            Some(c) => slint::format!("Completed Sale #{} ({total}, change {c})", completed.id.0),
+            None => slint::format!("Completed Sale #{} ({total})", completed.id.0),
+        };
+        Ok(banner)
+    }
+
+    pub fn snapshot(&self) -> PosSnapshot {
+        let today = (self.clock)().date_naive();
+        let products = self
+            .catalog
+            .iter()
+            .map(|item| to_pos_product_row(item, today))
+            .collect();
+
+        let sale = self.current_sale.as_ref();
+        let has_active_sale = sale.is_some();
+        let is_paused = sale.is_some_and(|s| s.status == SaleStatus::Paused);
+        let sale_label = match sale {
+            Some(s) => slint::format!("Sale #{}", s.id.0),
+            None => "New Sale".into(),
+        };
+        let (sale_status_text, sale_status_tone) = match sale.map(|s| s.status) {
+            None | Some(SaleStatus::New) => ("Ready".into(), BadgeTone::Neutral),
+            Some(SaleStatus::OnGoing) => ("Ongoing".into(), BadgeTone::Good),
+            Some(SaleStatus::Paused) => ("Paused".into(), BadgeTone::Warn),
+            Some(SaleStatus::Completed { .. }) => ("Completed".into(), BadgeTone::Good),
+            Some(SaleStatus::Cancelled { .. }) => ("Cancelled".into(), BadgeTone::Muted),
+        };
+
+        let goods: Vec<CartGoodsRow> = sale
+            .map(|s| {
+                s.goods
+                    .iter()
+                    .map(|line| {
+                        let meta = self.cart_products.get(&line.product_id);
+                        let (name, subtitle, can_increment) = match meta {
+                            Some(item) => (
+                                SharedString::from(item.product.name.as_str()),
+                                format_subtitle(&item.product),
+                                item.product.status == ProductStatus::Active
+                                    && line.qty < item.sellable_on_hand,
+                            ),
+                            None => (
+                                slint::format!("Product #{}", line.product_id.0),
+                                SharedString::new(),
+                                false,
+                            ),
+                        };
+                        let line_total = line
+                            .unit_price
+                            .checked_mul(line.qty)
+                            .map_or_else(|| "Overflow".into(), |p| p.to_string().into());
+                        CartGoodsRow {
+                            name,
+                            subtitle,
+                            unit_price: line.unit_price.to_string().into(),
+                            qty_text: slint::format!("{}", line.qty),
+                            line_total,
+                            can_increment,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let loads: Vec<CartLoadRow> = sale
+            .map(|s| {
+                s.loads
+                    .iter()
+                    .map(|line| {
+                        let (status_text, status_tone, is_pending, is_failed) = match &line.status {
+                            LoadStatus::Pending => ("PENDING".into(), BadgeTone::Warn, true, false),
+                            LoadStatus::Sent {
+                                reference: Some(r), ..
+                            } => (slint::format!("SENT · {r}"), BadgeTone::Good, false, false),
+                            LoadStatus::Sent {
+                                reference: None, ..
+                            } => ("SENT".into(), BadgeTone::Good, false, false),
+                            LoadStatus::Failed { .. } => {
+                                ("FAILED".into(), BadgeTone::Danger, false, true)
+                            }
+                        };
+                        CartLoadRow {
+                            brand_label: load_brand_label(line.brand).into(),
+                            description: self.describe_load_kind(line.kind),
+                            recipient: line.recipient.as_str().into(),
+                            price: line.price.to_string().into(),
+                            status_text,
+                            status_tone,
+                            is_pending,
+                            is_failed,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let total = sale
+            .and_then(logic::sale::try_compute_total)
+            .unwrap_or(PriceCents::ZERO);
+        let cash_eval = evaluate_cash(total, &self.cash_input);
+        let (change_text, change_tone, cash_ok) = match &cash_eval {
+            CashEvaluation::Exact => ("Exact cash".into(), BadgeTone::Neutral, true),
+            CashEvaluation::Change(c) => (c.to_string().into(), BadgeTone::Good, true),
+            CashEvaluation::Short(s) => (slint::format!("Short {s}"), BadgeTone::Danger, false),
+            CashEvaluation::Invalid(_) => ("Invalid cash".into(), BadgeTone::Danger, false),
+        };
+
+        let has_lines = sale.is_some_and(|s| !s.goods.is_empty() || !s.loads.is_empty());
+        let can_hold = sale.is_some_and(|s| s.status == SaleStatus::OnGoing && has_lines);
+        let can_cancel =
+            sale.is_some_and(|s| !logic::sale::is_closed(s) && !logic::sale::has_sent_loads(s));
+
+        let (can_complete, checkout_hint) = match sale {
+            None => (false, SharedString::new()),
+            Some(s) if s.goods.is_empty() && s.loads.is_empty() => (false, SharedString::new()),
+            Some(s) if s.status == SaleStatus::Paused => {
+                (false, "Resume paused sale before completing.".into())
+            }
+            Some(s) if logic::sale::has_pending_loads(s) => {
+                (false, "Resolve pending e-loads before completing.".into())
+            }
+            Some(s) if logic::sale::is_empty_for_completion(s) => (
+                false,
+                "Add a product or a sent e-load before completing.".into(),
+            ),
+            Some(_) if !cash_ok => {
+                let hint = match cash_eval {
+                    CashEvaluation::Short(s) => slint::format!("Cash received is short by {s}."),
+                    CashEvaluation::Invalid(msg) => msg.into(),
+                    _ => SharedString::new(),
+                };
+                (false, hint)
+            }
+            Some(_) => (true, SharedString::new()),
+        };
+
+        let promos = self
+            .brand_promos
+            .iter()
+            .map(|p| PromoOptionRow {
+                code: p.code.as_str().into(),
+                description: p.description.as_deref().unwrap_or_default().into(),
+                load_amount: p.load_amount.to_string().into(),
+                price: p.price.to_string().into(),
+            })
+            .collect();
+
+        let held_sales: Vec<HeldSaleRow> = self
+            .held_summaries
+            .iter()
+            .map(|summary| {
+                let (status_text, status_tone) = match summary.status {
+                    SaleStatus::Paused => ("Paused".into(), BadgeTone::Warn),
+                    SaleStatus::OnGoing => ("Ongoing".into(), BadgeTone::Good),
+                    _ => ("Open".into(), BadgeTone::Neutral),
+                };
+                HeldSaleRow {
+                    title: slint::format!("Sale #{}", summary.id.0),
+                    summary: slint::format!(
+                        "{} goods · {} loads",
+                        summary.goods_lines,
+                        summary.load_lines
+                    ),
+                    total: summary.total.to_string().into(),
+                    status_text,
+                    status_tone,
+                }
+            })
+            .collect();
+
+        let held_count = i32::try_from(held_sales.len()).unwrap_or(i32::MAX);
+
+        PosSnapshot {
+            products,
+            sale_label,
+            sale_status_text,
+            sale_status_tone,
+            has_active_sale,
+            is_paused,
+            can_hold,
+            can_cancel,
+            can_complete,
+            checkout_hint,
+            goods,
+            loads,
+            held_count,
+            total_text: total.to_string().into(),
+            change_text,
+            change_tone,
+            promos,
+            held_sales,
+        }
+    }
+
+    fn is_paused(&self) -> bool {
+        self.current_sale
+            .as_ref()
+            .is_some_and(|s| s.status == SaleStatus::Paused)
+    }
+
+    fn ensure_open_sale(&mut self) -> Result<SaleId, String> {
+        if let Some(sale) = self.current_sale.as_ref() {
+            return Ok(sale.id);
+        }
+        let now = (self.clock)();
+        let created = {
+            let mut conn = self.conn.borrow_mut();
+            create_sale(&mut conn, now).map_err(|e| e.to_string())?
+        };
+        let id = created.id;
+        self.current_sale = Some(created);
+        Ok(id)
+    }
+
+    fn park_current_sale(&mut self) -> Result<(), String> {
+        let Some(sale) = self.current_sale.take() else {
+            return Ok(());
+        };
+        let mut conn = self.conn.borrow_mut();
+        match sale.status {
+            SaleStatus::OnGoing if !sale.goods.is_empty() || !sale.loads.is_empty() => {
+                pause_sale(&mut conn, sale.id).map_err(|e| e.to_string())?;
+            }
+            SaleStatus::New | SaleStatus::OnGoing => {
+                cancel_sale(&mut conn, sale.id, (self.clock)()).map_err(|e| e.to_string())?;
+            }
+            SaleStatus::Paused | SaleStatus::Completed { .. } | SaleStatus::Cancelled { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn goods_line_target(&self, row: usize) -> Result<(SaleId, ProductId, u32), String> {
+        let sale = self
+            .current_sale
+            .as_ref()
+            .ok_or_else(|| "No active sale.".to_owned())?;
+        let line = sale
+            .goods
+            .get(row)
+            .ok_or_else(|| "Product line not found in cart.".to_owned())?;
+        Ok((sale.id, line.product_id, line.qty))
+    }
+
+    fn load_line_target(&self, row: usize) -> Result<(SaleId, pharmacia_core::model::ELoadLineId), String> {
+        let sale = self
+            .current_sale
+            .as_ref()
+            .ok_or_else(|| "No active sale.".to_owned())?;
+        let line = sale
+            .loads
+            .get(row)
+            .ok_or_else(|| "E-load line not found in cart.".to_owned())?;
+        Ok((sale.id, line.id))
+    }
+
+    fn apply_goods_qty(
+        &mut self,
+        sale_id: SaleId,
+        product_id: ProductId,
+        qty: u32,
+    ) -> Result<(), String> {
+        if let Some(item) = self.cart_products.get(&product_id) {
+            if item.product.status != ProductStatus::Active {
+                return Err(format!("{} is inactive.", item.product.name));
+            }
+            if qty > item.sellable_on_hand {
+                return Err(format!(
+                    "Only {} sellable units of {} available.",
+                    item.sellable_on_hand, item.product.name
+                ));
+            }
+        }
+        let updated = {
+            let mut conn = self.conn.borrow_mut();
+            sale::set_goods_qty(&mut conn, sale_id, product_id, qty).map_err(|e| e.to_string())?
+        };
+        self.current_sale = Some(updated);
+        self.refresh().map_err(|e| e.to_string())
+    }
+
+    fn sync_brand_promos(&mut self) {
+        let Ok(brand) = load_brand_from_index(self.load_brand_index) else {
+            self.brand_promos.clear();
+            return;
+        };
+        let mut promos: Vec<Promo> = self
+            .all_promos
+            .values()
+            .filter(|p| p.status == ProductStatus::Active && p.brand == brand)
+            .cloned()
+            .collect();
+        promos.sort_by(|a, b| {
+            a.code
+                .to_ascii_lowercase()
+                .cmp(&b.code.to_ascii_lowercase())
+                .then_with(|| a.id.0.cmp(&b.id.0))
+        });
+        self.brand_promos = promos;
+    }
+
+    fn describe_load_kind(&self, kind: LoadKind) -> SharedString {
+        match kind {
+            LoadKind::Regular { amount } => slint::format!("Regular {amount}"),
+            LoadKind::Promo(promo_id) => match self.all_promos.get(&promo_id) {
+                Some(promo) => slint::format!("Promo {}", promo.code),
+                None => slint::format!("Promo #{}", promo_id.0),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+    use pharmacia_core::db::open_in_memory;
+    use pharmacia_core::db::operations::product::{
+        create_product, get_product, receive_stock_batch, update_product,
+    };
+    use pharmacia_core::db::operations::sale::{add_load, create_sale, pause_sale, resolve_load};
+    use pharmacia_core::model::{
+        Category, LoadBrand, LoadKind, LoadOutcome, MarkupRate, NewELoadLine, NewProduct,
+        NewStockBatch, PhoneNumber, PriceCents, Product, ProductStatus,
+    };
+
+    use super::*;
+    use crate::demo::seed_demo_if_empty;
+
+    fn fixed_now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 27, 9, 0, 0).unwrap()
+    }
+
+    fn cents(s: &str) -> PriceCents {
+        PriceCents::try_from(s).unwrap()
+    }
+
+    fn pct(s: &str) -> MarkupRate {
+        MarkupRate::try_from(s).unwrap()
+    }
+
+    #[test]
+    fn startup_recovers_open_ongoing_sale_with_sent_load_and_handles_hold_resume() {
+        let mut conn = open_in_memory().unwrap();
+        seed_demo_if_empty(&mut conn, fixed_now()).unwrap();
+
+        let sale = create_sale(&mut conn, fixed_now()).unwrap();
+        let sale = add_load(
+            &mut conn,
+            sale.id,
+            NewELoadLine {
+                brand: LoadBrand::Smart,
+                kind: LoadKind::Regular {
+                    amount: cents("50.00"),
+                },
+                recipient: PhoneNumber::parse("09181234567").unwrap(),
+            },
+        )
+        .unwrap();
+        resolve_load(
+            &mut conn,
+            sale.id,
+            sale.loads[0].id,
+            LoadOutcome::Sent {
+                reference: Some("SM1".into()),
+            },
+            fixed_now(),
+        )
+        .unwrap();
+
+        let mut paused_other = create_sale(&mut conn, fixed_now()).unwrap();
+        paused_other = add_load(
+            &mut conn,
+            paused_other.id,
+            NewELoadLine {
+                brand: LoadBrand::Globe,
+                kind: LoadKind::Regular {
+                    amount: cents("20.00"),
+                },
+                recipient: PhoneNumber::parse("09171234567").unwrap(),
+            },
+        )
+        .unwrap();
+        pause_sale(&mut conn, paused_other.id).unwrap();
+
+        let shared = Rc::new(RefCell::new(conn));
+        let mut ctrl = PosController::with_clock(shared, fixed_now).unwrap();
+        let snap = ctrl.snapshot();
+        assert!(snap.has_active_sale);
+        assert_eq!(snap.loads.len(), 1);
+        assert_eq!(snap.loads[0].status_text, "SENT · SM1");
+        assert!(!snap.can_cancel);
+        assert!(snap.can_complete);
+        assert_eq!(snap.held_count, 1);
+
+        // Hold current sale on screen -> Start new sale -> Resume held sale.
+        ctrl.hold_current_sale().unwrap();
+        assert!(ctrl.snapshot().is_paused);
+        ctrl.start_new_sale().unwrap();
+        let fresh = ctrl.snapshot();
+        assert!(!fresh.has_active_sale);
+        assert_eq!(fresh.held_count, 2);
+
+        ctrl.resume_held_row(0).unwrap();
+        assert!(ctrl.snapshot().has_active_sale);
+    }
+
+    #[test]
+    fn sellable_stock_caps_pos_add_and_blocks_expired_only_items() {
+        let mut conn = open_in_memory().unwrap();
+        let today = fixed_now().date_naive();
+        seed_demo_if_empty(&mut conn, fixed_now()).unwrap();
+
+        let mixed = create_product(
+            &mut conn,
+            NewProduct {
+                name: "Zinc Tab".into(),
+                size: None,
+                markup: pct("50"),
+                price_override: None,
+                category: Category::Misc,
+                status: ProductStatus::Active,
+            },
+        )
+        .unwrap();
+        receive_stock_batch(
+            &mut conn,
+            NewStockBatch {
+                product_id: mixed.id,
+                qty_received: 4,
+                total_cost: cents("40.00"),
+                expiry: Some(today.pred_opt().unwrap()),
+                received_at: fixed_now(),
+            },
+        )
+        .unwrap();
+        receive_stock_batch(
+            &mut conn,
+            NewStockBatch {
+                product_id: mixed.id,
+                qty_received: 3,
+                total_cost: cents("30.00"),
+                expiry: Some(today.succ_opt().unwrap()),
+                received_at: fixed_now(),
+            },
+        )
+        .unwrap();
+
+        let shared = Rc::new(RefCell::new(conn));
+        let mut ctrl = PosController::with_clock(shared, fixed_now).unwrap();
+
+        let amox_idx = ctrl
+            .snapshot()
+            .products
+            .iter()
+            .position(|p| p.name == "Amoxicillin")
+            .unwrap();
+        assert!(!ctrl.snapshot().products[amox_idx].can_add);
+        assert!(ctrl.add_product_row(amox_idx).is_err());
+
+        let zinc_idx = ctrl
+            .snapshot()
+            .products
+            .iter()
+            .position(|p| p.name == "Zinc Tab")
+            .unwrap();
+        ctrl.add_product_row(zinc_idx).unwrap();
+        ctrl.increment_goods_row(0).unwrap();
+        ctrl.increment_goods_row(0).unwrap();
+        assert!(!ctrl.snapshot().goods[0].can_increment);
+        assert!(ctrl.increment_goods_row(0).is_err());
+        assert!(ctrl.set_goods_row_qty(0, "4").is_err());
+    }
+
+    #[test]
+    fn deactivated_product_can_be_removed_or_decremented_to_zero_while_complete_fails() {
+        let mut conn = open_in_memory().unwrap();
+        let prod = create_product(
+            &mut conn,
+            NewProduct {
+                name: "Saline".into(),
+                size: None,
+                markup: pct("50"),
+                price_override: Some(cents("25.00")),
+                category: Category::Misc,
+                status: ProductStatus::Active,
+            },
+        )
+        .unwrap();
+        receive_stock_batch(
+            &mut conn,
+            NewStockBatch {
+                product_id: prod.id,
+                qty_received: 5,
+                total_cost: cents("50.00"),
+                expiry: None,
+                received_at: fixed_now(),
+            },
+        )
+        .unwrap();
+
+        let shared = Rc::new(RefCell::new(conn));
+        let mut ctrl = PosController::with_clock(shared.clone(), fixed_now).unwrap();
+        ctrl.add_product_row(0).unwrap();
+
+        update_product(
+            &mut shared.borrow_mut(),
+            Product {
+                status: ProductStatus::Inactive,
+                ..prod.clone()
+            },
+        )
+        .unwrap();
+        ctrl.refresh().unwrap();
+
+        assert!(ctrl.complete_current_sale().is_err());
+        assert!(!ctrl.snapshot().goods[0].can_increment);
+        assert!(ctrl.increment_goods_row(0).is_err());
+        assert_eq!(ctrl.snapshot().goods.len(), 1);
+        // Decrementing from qty == 1 delegates to remove_goods and succeeds even when inactive.
+        ctrl.decrement_goods_row(0).unwrap();
+        assert!(ctrl.snapshot().goods.is_empty());
+
+        // Re-activate, add qty 2, deactivate again -> remove_goods_row recovers cleanly.
+        update_product(
+            &mut shared.borrow_mut(),
+            Product {
+                status: ProductStatus::Active,
+                ..prod.clone()
+            },
+        )
+        .unwrap();
+        ctrl.refresh().unwrap();
+        ctrl.add_product_row(0).unwrap();
+        ctrl.increment_goods_row(0).unwrap();
+        update_product(
+            &mut shared.borrow_mut(),
+            Product {
+                status: ProductStatus::Inactive,
+                ..prod
+            },
+        )
+        .unwrap();
+        ctrl.refresh().unwrap();
+        ctrl.remove_goods_row(0).unwrap();
+        assert!(ctrl.snapshot().goods.is_empty());
+
+        ctrl.cancel_current_sale().unwrap();
+    }
+
+    #[test]
+    fn pending_sent_and_failed_loads_enforce_completion_cancellation_and_totals() {
+        let mut conn = open_in_memory().unwrap();
+        seed_demo_if_empty(&mut conn, fixed_now()).unwrap();
+        let shared = Rc::new(RefCell::new(conn));
+        let mut ctrl = PosController::with_clock(shared, fixed_now).unwrap();
+
+        assert_eq!(ctrl.regular_price_preview("50"), "₱52.00");
+        ctrl.add_regular_load("09181234567", "50").unwrap();
+        ctrl.set_load_brand_index(2).unwrap();
+        ctrl.add_promo_load(0, "09171234567").unwrap();
+
+        let pending_snap = ctrl.snapshot();
+        assert!(!pending_snap.can_complete);
+        assert!(pending_snap.can_cancel);
+        assert_eq!(pending_snap.total_text, "₱105.00");
+        assert!(ctrl.complete_current_sale().is_err());
+
+        ctrl.resolve_load_sent(0, "REF-100").unwrap();
+        ctrl.resolve_load_failed(1).unwrap();
+        let resolved_snap = ctrl.snapshot();
+        assert!(resolved_snap.can_complete);
+        assert!(!resolved_snap.can_cancel);
+        assert_eq!(resolved_snap.total_text, "₱52.00");
+        assert!(resolved_snap.loads[1].is_failed);
+        assert!(ctrl.cancel_current_sale().is_err());
+
+        let msg = ctrl.complete_current_sale().unwrap();
+        assert!(msg.contains("₱52.00"));
+        assert!(!ctrl.snapshot().has_active_sale);
+    }
+
+    #[test]
+    fn cash_validation_and_fefo_checkout_update_sellable_stock() {
+        let mut conn = open_in_memory().unwrap();
+        seed_demo_if_empty(&mut conn, fixed_now()).unwrap();
+        let shared = Rc::new(RefCell::new(conn));
+        let mut ctrl = PosController::with_clock(shared, fixed_now).unwrap();
+
+        let para_idx = ctrl
+            .snapshot()
+            .products
+            .iter()
+            .position(|p| p.name == "Paracetamol")
+            .unwrap();
+        assert_eq!(ctrl.snapshot().products[para_idx].sellable_text, "35");
+
+        ctrl.add_product_row(para_idx).unwrap();
+        ctrl.increment_goods_row(0).unwrap();
+
+        ctrl.set_cash_input("abc".into());
+        assert!(!ctrl.snapshot().can_complete);
+        assert!(ctrl.complete_current_sale().is_err());
+
+        ctrl.set_cash_input("5".into());
+        assert_eq!(ctrl.snapshot().change_text, "Short ₱5.00");
+        assert!(!ctrl.snapshot().can_complete);
+        assert!(ctrl.complete_current_sale().is_err());
+
+        ctrl.set_cash_input("20".into());
+        assert_eq!(ctrl.snapshot().change_text, "₱10.00");
+        assert!(ctrl.snapshot().can_complete);
+        let msg = ctrl.complete_current_sale().unwrap();
+        assert!(msg.contains("change ₱10.00"));
+
+        let after_para = ctrl
+            .snapshot()
+            .products
+            .iter()
+            .find(|p| p.name == "Paracetamol")
+            .unwrap()
+            .sellable_text
+            .clone();
+        assert_eq!(after_para, "33");
+    }
+
+    #[test]
+    fn higher_cost_batch_received_mid_sale_preserves_cart_line_unit_price() {
+        let mut conn = open_in_memory().unwrap();
+        let today = fixed_now().date_naive();
+        let prod = create_product(
+            &mut conn,
+            NewProduct {
+                name: "Vitamin C".into(),
+                size: None,
+                markup: pct("50"),
+                price_override: None,
+                category: Category::Misc,
+                status: ProductStatus::Active,
+            },
+        )
+        .unwrap();
+        receive_stock_batch(
+            &mut conn,
+            NewStockBatch {
+                product_id: prod.id,
+                qty_received: 5,
+                total_cost: cents("20.00"),
+                expiry: None,
+                received_at: fixed_now(),
+            },
+        )
+        .unwrap();
+
+        let shared = Rc::new(RefCell::new(conn));
+        let mut ctrl = PosController::with_clock(shared.clone(), fixed_now).unwrap();
+        ctrl.add_product_row(0).unwrap();
+        assert_eq!(ctrl.snapshot().goods[0].unit_price, "₱6.00");
+
+        receive_stock_batch(
+            &mut shared.borrow_mut(),
+            NewStockBatch {
+                product_id: prod.id,
+                qty_received: 5,
+                total_cost: cents("50.00"),
+                expiry: None,
+                received_at: fixed_now(),
+            },
+        )
+        .unwrap();
+        ctrl.refresh().unwrap();
+
+        let snap = ctrl.snapshot();
+        assert_eq!(
+            get_product(&shared.borrow(), prod.id, today)
+                .unwrap()
+                .unwrap()
+                .price,
+            Some(cents("15.00"))
+        );
+        assert_eq!(snap.products[0].price, "₱15.00");
+        assert_eq!(snap.goods[0].unit_price, "₱6.00");
+        assert_eq!(snap.total_text, "₱6.00");
+    }
+}

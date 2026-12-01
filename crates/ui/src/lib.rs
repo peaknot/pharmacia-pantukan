@@ -1,6 +1,14 @@
 slint::include_modules!();
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use rusqlite::Connection;
+
+pub type SharedConn = Rc<RefCell<Connection>>;
+
 pub mod app;
 pub mod demo;
 pub mod format;
 pub mod inventory;
+pub mod pos;

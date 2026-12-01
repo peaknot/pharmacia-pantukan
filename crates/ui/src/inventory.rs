@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use pharmacia_core::db::DbError;
 use pharmacia_core::db::operations::product::{
@@ -10,6 +13,7 @@ use pharmacia_core::model::{
 };
 use rusqlite::Connection;
 
+use crate::SharedConn;
 use crate::format::{
     self, EXPIRING_SOON_DAYS, ProductFormValues, filter_category_from_index,
     filter_status_from_index,
@@ -112,7 +116,7 @@ impl SortOption {
 }
 
 pub struct InventoryController {
-    conn: Connection,
+    conn: SharedConn,
     query: String,
     category_index: i32,
     status_index: i32,
@@ -130,6 +134,13 @@ impl InventoryController {
     }
 
     pub fn with_clock(conn: Connection, clock: fn() -> DateTime<Utc>) -> Result<Self, DbError> {
+        Self::with_shared_conn(Rc::new(RefCell::new(conn)), clock)
+    }
+
+    pub fn with_shared_conn(
+        conn: SharedConn,
+        clock: fn() -> DateTime<Utc>,
+    ) -> Result<Self, DbError> {
         let mut ctrl = Self {
             conn,
             query: String::new(),
@@ -204,7 +215,7 @@ impl InventoryController {
             return Ok(());
         };
         self.selected_id = Some(item.product.id);
-        self.batches = list_product_batches(&self.conn, item.product.id)?;
+        self.batches = list_product_batches(&self.conn.borrow(), item.product.id)?;
         Ok(())
     }
 
@@ -219,8 +230,10 @@ impl InventoryController {
 
     pub fn create_product(&mut self, form: &ProductFormValues) -> Result<Product, String> {
         let new_product = format::parse_product_form(form)?;
-        let created =
-            product::create_product(&mut self.conn, new_product).map_err(|e| e.to_string())?;
+        let created = {
+            let mut conn = self.conn.borrow_mut();
+            product::create_product(&mut conn, new_product).map_err(|e| e.to_string())?
+        };
         self.selected_id = Some(created.id);
         self.refresh().map_err(|e| e.to_string())?;
         Ok(created)
@@ -231,19 +244,22 @@ impl InventoryController {
             .selected_id
             .ok_or_else(|| "Select a product first.".to_owned())?;
         let valid = format::parse_product_form(form)?;
-        let updated = product::update_product(
-            &mut self.conn,
-            Product {
-                id,
-                name: valid.name,
-                size: valid.size,
-                markup: valid.markup,
-                price_override: valid.price_override,
-                category: valid.category,
-                status: valid.status,
-            },
-        )
-        .map_err(|e| e.to_string())?;
+        let updated = {
+            let mut conn = self.conn.borrow_mut();
+            product::update_product(
+                &mut conn,
+                Product {
+                    id,
+                    name: valid.name,
+                    size: valid.size,
+                    markup: valid.markup,
+                    price_override: valid.price_override,
+                    category: valid.category,
+                    status: valid.status,
+                },
+            )
+            .map_err(|e| e.to_string())?
+        };
         self.refresh().map_err(|e| e.to_string())?;
         Ok(updated)
     }
@@ -259,17 +275,20 @@ impl InventoryController {
             .ok_or_else(|| "Select a product first.".to_owned())?;
         let (qty_received, total_cost, expiry) =
             format::parse_batch_form(qty_raw, cost_raw, expiry_raw)?;
-        let batch = product::receive_stock_batch(
-            &mut self.conn,
-            NewStockBatch {
-                product_id,
-                qty_received,
-                total_cost,
-                expiry,
-                received_at: (self.clock)(),
-            },
-        )
-        .map_err(|e| e.to_string())?;
+        let batch = {
+            let mut conn = self.conn.borrow_mut();
+            product::receive_stock_batch(
+                &mut conn,
+                NewStockBatch {
+                    product_id,
+                    qty_received,
+                    total_cost,
+                    expiry,
+                    received_at: (self.clock)(),
+                },
+            )
+            .map_err(|e| e.to_string())?
+        };
         self.refresh().map_err(|e| e.to_string())?;
         Ok(batch)
     }
@@ -300,7 +319,7 @@ impl InventoryController {
         }
     }
 
-    fn refresh(&mut self) -> Result<(), DbError> {
+    pub fn refresh(&mut self) -> Result<(), DbError> {
         let today = (self.clock)().date_naive();
         let (min_stock, max_stock, expiry) =
             StockPreset::from_index(self.preset_index).stock_and_expiry(today);
@@ -320,7 +339,8 @@ impl InventoryController {
             sort_dir,
         };
 
-        self.products = list_products(&self.conn, &filter, today)?;
+        let conn = self.conn.borrow();
+        self.products = list_products(&conn, &filter, today)?;
 
         let keep_selected = self
             .selected_id
@@ -332,8 +352,8 @@ impl InventoryController {
         self.batches = match self.selected_id {
             Some(id) => {
                 // Ensure deleted/absent IDs clear safely even if a caller queries directly.
-                if get_product(&self.conn, id, today)?.is_some() {
-                    list_product_batches(&self.conn, id)?
+                if get_product(&conn, id, today)?.is_some() {
+                    list_product_batches(&conn, id)?
                 } else {
                     Vec::new()
                 }

@@ -12,6 +12,7 @@ pharmacia-core = { path = "../core" }
 chrono.workspace = true
 rusqlite.workspace = true
 slint.workspace = true
+thiserror.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true
