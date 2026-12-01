@@ -1,11 +1,13 @@
 use chrono::{NaiveDate, Utc};
 use pharmacia_core::db::open_in_memory;
 use pharmacia_core::db::operations::get::get_product;
-use pharmacia_core::db::operations::list::list_products;
+use pharmacia_core::db::operations::list::{list_products, list_sellable_products};
+use pharmacia_core::db::operations::product::list_product_batches;
 use pharmacia_core::db::sql_types::category_to_sql;
+use pharmacia_core::logic::stock::sellable_qty;
 use pharmacia_core::model::{
     Category, CategoryKind, Drug, ExpiryFilter, MarkupRate, PriceCents, Product, ProductFilter,
-    ProductId, ProductSortBy, ProductStatus, ProductWithStock, SortDir,
+    ProductId, ProductSortBy, ProductStatus, ProductWithStock, SellableProduct, SortDir,
 };
 use rusqlite::{Connection, params};
 
@@ -1496,4 +1498,102 @@ fn advancing_today_past_expensive_batch_expiry_updates_derived_cost_and_price() 
         .unwrap();
     assert_eq!(day_after.unit_cost, Some(cents("3.50")));
     assert_eq!(day_after.price, Some(cents("5.00")));
+}
+
+#[test]
+fn list_sellable_products_excludes_expired_and_inactive_and_derives_pricing() {
+    let conn = open_in_memory().unwrap();
+    let ids = seed_catalog(&conn);
+    let today = today_ref(); // 2026-11-25
+
+    // Add an active medicine with mixed batches: 5 expired + 2 expiring today + 6 future, with override.
+    let mixed_med = insert_product(
+        &conn,
+        "Cetirizine",
+        Some("10s"),
+        pct("50"),
+        Some(cents("11.50")),
+        &Category::Medicine(Drug {
+            brand_name: Some("Alnix".into()),
+            strength: Some("10 mg".into()),
+        }),
+        ProductStatus::Active,
+    );
+    insert_batch(&conn, mixed_med, 10, 5, cents("9.00"), Some(date(2026, 11, 24))); // expired
+    insert_batch(&conn, mixed_med, 5, 2, cents("6.00"), Some(today)); // expiring today (eligible)
+    insert_batch(&conn, mixed_med, 6, 6, cents("6.50"), Some(date(2027, 3, 1))); // future (eligible)
+
+    let all = list_sellable_products(&conn, None, None, today).unwrap();
+
+    // Inactive `bandage` is excluded; active rows sort by name NOCASE ASC.
+    let got_ids: Vec<ProductId> = all.iter().map(|p| p.product.id).collect();
+    assert_eq!(
+        got_ids,
+        vec![
+            ids.amox,
+            mixed_med,
+            ids.shampoo,
+            ids.water,
+            ids.biogesic,
+            ids.skyflakes,
+        ]
+    );
+
+    // Every returned product's sellable_on_hand matches logic::stock::sellable_qty.
+    for row in &all {
+        let batches = list_product_batches(&conn, row.product.id).unwrap();
+        assert_eq!(
+            row.sellable_on_hand,
+            sellable_qty(&batches, row.product.id, today)
+        );
+    }
+
+    // Expired-only `amox`: 0 sellable, 4 expired, fallback unit_cost ₱7.00 -> ₱10.00 price, no sellable expiry.
+    let amox_row = all.iter().find(|r| r.product.id == ids.amox).unwrap();
+    assert_eq!(amox_row.sellable_on_hand, 0);
+    assert_eq!(amox_row.expired_on_hand, 4);
+    assert_eq!(amox_row.next_sellable_expiry, None);
+    assert_eq!(amox_row.unit_cost, Some(cents("7.00")));
+    assert_eq!(amox_row.price, Some(cents("10.00")));
+
+    // Mixed `Cetirizine`: 8 sellable (2 + 6), 5 expired, next_sellable_expiry == today,
+    // unit_cost ignores expired ₱9.00 batch -> ₱6.50, price uses override ₱11.50.
+    let mixed_row = all.iter().find(|r| r.product.id == mixed_med).unwrap();
+    assert_eq!(mixed_row.sellable_on_hand, 8);
+    assert_eq!(mixed_row.expired_on_hand, 5);
+    assert_eq!(mixed_row.next_sellable_expiry, Some(today));
+    assert_eq!(mixed_row.unit_cost, Some(cents("6.50")));
+    assert_eq!(mixed_row.price, Some(cents("11.50")));
+
+    // Undated `shampoo`: 6 sellable, 0 expired, next_sellable_expiry == None.
+    let shampoo_row = all.iter().find(|r| r.product.id == ids.shampoo).unwrap();
+    assert_eq!(
+        shampoo_row,
+        &SellableProduct {
+            product: shampoo_row.product.clone(),
+            unit_cost: Some(cents("80.00")),
+            price: Some(cents("120.00")),
+            sellable_on_hand: 6,
+            expired_on_hand: 0,
+            next_sellable_expiry: None,
+        }
+    );
+
+    // Unstocked `water`: 0 sellable, 0 expired, unit_cost: None, price: None.
+    let water_row = all.iter().find(|r| r.product.id == ids.water).unwrap();
+    assert_eq!(water_row.sellable_on_hand, 0);
+    assert_eq!(water_row.expired_on_hand, 0);
+    assert_eq!(water_row.unit_cost, None);
+    assert_eq!(water_row.price, None);
+
+    // Category + multi-token search filtering
+    let filtered = list_sellable_products(
+        &conn,
+        Some("alnix 10"),
+        Some(CategoryKind::Medicine),
+        today,
+    )
+    .unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].product.id, mixed_med);
 }
