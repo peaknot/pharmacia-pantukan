@@ -1,10 +1,13 @@
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use chrono::Utc;
 use pharmacia_core::db;
 use pharmacia_ui::inventory::InventoryController;
+use pharmacia_ui::pos::PosController;
 use pharmacia_ui::{MainWindow, app, demo};
 use slint::ComponentHandle;
 
@@ -66,10 +69,13 @@ fn run(opts: CliOptions) -> Result<(), String> {
         demo::seed_demo_if_empty(&mut conn, Utc::now()).map_err(|e| e.to_string())?;
     }
 
-    let controller = InventoryController::new(conn).map_err(|e| e.to_string())?;
+    let shared = Rc::new(RefCell::new(conn));
+    let pos_controller = PosController::new(shared.clone()).map_err(|e| e.to_string())?;
+    let inventory_controller =
+        InventoryController::with_shared_conn(shared, Utc::now).map_err(|e| e.to_string())?;
     let ui = MainWindow::new().map_err(|e| e.to_string())?;
 
-    app::bind(&ui, controller);
+    app::bind(&ui, pos_controller, inventory_controller);
 
     ui.run().map_err(|e| e.to_string())
 }
