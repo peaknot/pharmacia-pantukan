@@ -1,0 +1,220 @@
+import { BadgeTone } from "theme.slint";
+
+export { BadgeTone }
+
+export enum AppScreen { pos, inventory }
+export enum PosModalKind { none, add-load, resolve-load, held-sales }
+
+export struct PosProductRow {
+    name: string,
+    subtitle: string,
+    category-label: string,
+    price: string,
+    sellable-text: string,
+    stock-pill-text: string,
+    stock-pill-tone: BadgeTone,
+    can-add: bool,
+}
+
+export struct CartGoodsRow {
+    name: string,
+    subtitle: string,
+    unit-price: string,
+    qty-text: string,
+    line-total: string,
+    can-increment: bool,
+}
+
+export struct CartLoadRow {
+    brand-label: string,
+    description: string,
+    recipient: string,
+    price: string,
+    status-text: string,
+    status-tone: BadgeTone,
+    is-pending: bool,
+    is-failed: bool,
+}
+
+export struct PromoOptionRow {
+    code: string,
+    description: string,
+    load-amount: string,
+    price: string,
+}
+
+export struct HeldSaleRow {
+    title: string,
+    summary: string,
+    total: string,
+    status-text: string,
+    status-tone: BadgeTone,
+}
+
+export global AppState {
+    in-out property <AppScreen> screen: AppScreen.pos;
+}
+
+export global AppActions {
+    callback select-screen(AppScreen);
+}
+
+export global PosState {
+    // Catalog filters
+    in-out property <string> search-query;
+    in-out property <int> category-index: 0;
+    in property <[PosProductRow]> products: [
+        {
+            name: "Paracetamol",
+            subtitle: "Biogesic · 500 mg tab · 10s",
+            category-label: "Medicine",
+            price: "₱5.00",
+            sellable-text: "35",
+            stock-pill-text: "Exp 2026-12-01",
+            stock-pill-tone: BadgeTone.warn,
+            can-add: true,
+        },
+        {
+            name: "Amoxicillin",
+            subtitle: "Amoxil · 250 mg cap",
+            category-label: "Medicine",
+            price: "₱10.00",
+            sellable-text: "0",
+            stock-pill-text: "4 expired",
+            stock-pill-tone: BadgeTone.danger,
+            can-add: false,
+        },
+        {
+            name: "SkyFlakes Crackers",
+            subtitle: "25g",
+            category-label: "Food",
+            price: "₱10.00",
+            sellable-text: "15",
+            stock-pill-text: "Exp 2027-02-15",
+            stock-pill-tone: BadgeTone.good,
+            can-add: true,
+        },
+        {
+            name: "Mineral Water",
+            subtitle: "500 ml",
+            category-label: "Beverage",
+            price: "—",
+            sellable-text: "0",
+            stock-pill-text: "Out of stock",
+            stock-pill-tone: BadgeTone.neutral,
+            can-add: false,
+        },
+    ];
+    in property <int> product-count: 4;
+
+    // Active sale & cart
+    in property <string> sale-label: "Sale #1";
+    in property <string> sale-status-text: "Ongoing";
+    in property <BadgeTone> sale-status-tone: BadgeTone.good;
+    in property <bool> has-active-sale: true;
+    in property <bool> is-paused: false;
+    in property <bool> can-hold: true;
+    in property <bool> can-cancel: true;
+    in property <bool> can-complete: false;
+    in property <string> checkout-hint: "Resolve pending e-loads before completing.";
+
+    in property <[CartGoodsRow]> goods: [
+        {
+            name: "Paracetamol",
+            subtitle: "Biogesic · 500 mg tab · 10s",
+            unit-price: "₱5.00",
+            qty-text: "2",
+            line-total: "₱10.00",
+            can-increment: true,
+        },
+    ];
+    in property <[CartLoadRow]> loads: [
+        {
+            brand-label: "Smart",
+            description: "Regular ₱50.00",
+            recipient: "09181234567",
+            price: "₱52.00",
+            status-text: "PENDING",
+            status-tone: BadgeTone.warn,
+            is-pending: true,
+            is-failed: false,
+        },
+    ];
+    in property <int> held-count: 1;
+
+    // Totals & UI-only cash calculator
+    in property <string> total-text: "₱62.00";
+    in-out property <string> cash-input;
+    in property <string> change-text: "Exact cash";
+    in property <BadgeTone> change-tone: BadgeTone.neutral;
+
+    // Modals & forms
+    in-out property <PosModalKind> modal: PosModalKind.none;
+    in-out property <int> load-brand-index: 0;
+    in-out property <bool> load-is-promo: false;
+    in-out property <string> load-phone;
+    in-out property <string> load-amount;
+    in property <string> load-price-preview: "—";
+    in property <[PromoOptionRow]> promos: [
+        {
+            code: "GIGA50",
+            description: "2GB + unli all-net texts, 3 days",
+            load-amount: "₱50.00",
+            price: "₱53.00",
+        },
+    ];
+    in-out property <int> selected-promo-index: 0;
+    in property <string> resolve-target-summary: "Smart · Regular ₱50.00 → 09181234567 (₱52.00)";
+    in-out property <string> resolve-reference;
+    in property <[HeldSaleRow]> held-sales: [
+        {
+            title: "Sale #2",
+            summary: "1 item · 0 loads",
+            total: "₱10.00",
+            status-text: "Paused",
+            status-tone: BadgeTone.warn,
+        },
+    ];
+    in property <string> form-error;
+
+    // Feedback bar
+    in property <string> banner-text;
+    in property <BadgeTone> banner-tone: BadgeTone.good;
+}
+
+export global PosActions {
+    // Catalog
+    callback search-edited(string);
+    callback clear-filters();
+    callback category-changed(int);
+    callback add-product(int);
+
+    // Goods cart
+    callback increment-goods(int);
+    callback decrement-goods(int);
+    callback set-goods-qty(int, string);
+    callback remove-goods(int);
+
+    // E-load cart & modals
+    callback open-add-load();
+    callback load-brand-changed(int);
+    callback load-mode-changed(bool);
+    callback load-amount-edited(string);
+    callback submit-load-form();
+    callback open-mark-sent(int);
+    callback confirm-mark-sent();
+    callback mark-load-failed(int);
+    callback remove-load(int);
+    callback close-modal();
+
+    // Sale lifecycle & checkout
+    callback cash-edited(string);
+    callback hold-sale();
+    callback resume-paused();
+    callback open-held-sales();
+    callback resume-held-sale(int);
+    callback new-sale();
+    callback cancel-sale();
+    callback complete-sale();
+    callback dismiss-banner();
+}

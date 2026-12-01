@@ -1,0 +1,409 @@
+import { Button, LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme, BadgeTone } from "theme.slint";
+import { StatusPill, PrimaryButton } from "components.slint";
+import { PosState, PosActions, CartGoodsRow, CartLoadRow } from "pos_globals.slint";
+
+component SectionLabel inherits Text {
+    font-size: 0.6875rem;
+    font-weight: 700;
+    color: Theme.ink-2;
+}
+
+component CartGoodsItem inherits Rectangle {
+    in property <int> index;
+    in property <CartGoodsRow> data;
+
+    height: content.preferred-height;
+    background: Theme.surface;
+    border-color: Theme.border;
+    border-width: 1px;
+    border-radius: Theme.radius;
+
+    content := VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+
+                Text {
+                    text: root.data.name;
+                    font-size: 0.9375rem;
+                    font-weight: 600;
+                    color: Theme.ink;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: root.data.subtitle != ""
+                        ? "\{root.data.subtitle} · \{root.data.unit-price} each"
+                        : "\{root.data.unit-price} each";
+                    font-size: 0.75rem;
+                    color: Theme.ink-2;
+                    overflow: elide;
+                }
+            }
+
+            Text {
+                text: root.data.line-total;
+                font-size: 0.9375rem;
+                font-weight: 700;
+                color: Theme.ink;
+                vertical-alignment: center;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+
+            Button {
+                text: "-";
+                width: 34px;
+                enabled: !PosState.is-paused;
+                clicked => { PosActions.decrement-goods(root.index); }
+            }
+
+            LineEdit {
+                width: 56px;
+                enabled: !PosState.is-paused;
+                text: root.data.qty-text;
+                horizontal-alignment: center;
+                accepted(val) => { PosActions.set-goods-qty(root.index, val); }
+            }
+
+            Button {
+                text: "+";
+                width: 34px;
+                enabled: root.data.can-increment && !PosState.is-paused;
+                clicked => { PosActions.increment-goods(root.index); }
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            Button {
+                text: "Remove";
+                enabled: !PosState.is-paused;
+                clicked => { PosActions.remove-goods(root.index); }
+            }
+        }
+    }
+}
+
+component CartLoadItem inherits Rectangle {
+    in property <int> index;
+    in property <CartLoadRow> data;
+
+    height: content.preferred-height;
+    background: Theme.surface;
+    border-color: Theme.border;
+    border-width: 1px;
+    border-radius: Theme.radius;
+
+    content := VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+
+                Text {
+                    text: "\{root.data.brand-label} · \{root.data.description}";
+                    font-size: 0.9375rem;
+                    font-weight: 600;
+                    color: root.data.is-failed ? Theme.ink-2 : Theme.ink;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: "To \{root.data.recipient}";
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    overflow: elide;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+
+                Text {
+                    text: root.data.price;
+                    font-size: 0.9375rem;
+                    font-weight: 700;
+                    color: root.data.is-failed ? Theme.ink-2 : Theme.ink;
+                    horizontal-alignment: right;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+
+                    StatusPill {
+                        text: root.data.status-text;
+                        tone: root.data.status-tone;
+                    }
+                }
+            }
+        }
+
+        if root.data.is-pending : HorizontalLayout {
+            spacing: 6px;
+
+            mark-sent-btn := Button {
+                text: "Mark Sent";
+                clicked => { PosActions.open-mark-sent(root.index); }
+            }
+
+            mark-failed-btn := Button {
+                text: "Failed";
+                clicked => { PosActions.mark-load-failed(root.index); }
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            Button {
+                text: "Remove";
+                enabled: !PosState.is-paused;
+                clicked => { PosActions.remove-load(root.index); }
+            }
+        }
+    }
+}
+
+export component PosCartPane inherits Rectangle {
+    background: Theme.surface;
+    preferred-width: 440px;
+    min-width: 380px;
+    horizontal-stretch: 0;
+
+    VerticalLayout {
+        // Header
+        Rectangle {
+            height: header-box.preferred-height;
+            background: Theme.surface;
+
+            header-box := HorizontalLayout {
+                padding: 16px;
+                spacing: 8px;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            text: PosState.sale-label;
+                            font-size: 1.125rem;
+                            font-weight: 700;
+                            color: Theme.ink;
+                            vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+
+                            StatusPill {
+                                text: PosState.sale-status-text;
+                                tone: PosState.sale-status-tone;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                if PosState.is-paused : VerticalLayout {
+                    alignment: center;
+
+                    PrimaryButton {
+                        text: "Resume";
+                        clicked => { PosActions.resume-paused(); }
+                    }
+                }
+
+                if !PosState.is-paused : VerticalLayout {
+                    alignment: center;
+
+                    hold-sale-btn := Button {
+                        text: "Hold";
+                        enabled: PosState.can-hold;
+                        clicked => { PosActions.hold-sale(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+
+                    cancel-sale-btn := Button {
+                        text: "Cancel";
+                        enabled: PosState.can-cancel;
+                        clicked => { PosActions.cancel-sale(); }
+                    }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+
+        // Cart lines or empty prompt
+        if PosState.goods.length == 0 && PosState.loads.length == 0 : Rectangle {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                alignment: center;
+                padding: 24px;
+                spacing: 8px;
+
+                Text {
+                    text: "Cart is empty";
+                    font-size: 1rem;
+                    font-weight: 600;
+                    color: Theme.ink;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "Add products from the catalog or use + Add E-Load to start a sale.";
+                    wrap: word-wrap;
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        if PosState.goods.length > 0 || PosState.loads.length > 0 : ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                alignment: start;
+                padding: 16px;
+                spacing: 12px;
+
+                if PosState.goods.length > 0 : VerticalLayout {
+                    spacing: 8px;
+
+                    SectionLabel { text: "GOODS (\{PosState.goods.length})"; }
+
+                    for line[idx] in PosState.goods : CartGoodsItem {
+                        index: idx;
+                        data: line;
+                    }
+                }
+
+                if PosState.loads.length > 0 : VerticalLayout {
+                    spacing: 8px;
+
+                    SectionLabel { text: "E-LOADS (\{PosState.loads.length})"; }
+
+                    for load[idx] in PosState.loads : CartLoadItem {
+                        index: idx;
+                        data: load;
+                    }
+                }
+            }
+        }
+
+        // Pinned checkout footer
+        Rectangle {
+            height: footer-box.preferred-height;
+            background: Theme.surface-alt;
+
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            footer-box := VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: "Total";
+                        font-size: 1rem;
+                        font-weight: 700;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    Text {
+                        text: PosState.total-text;
+                        font-size: 1.25rem;
+                        font-weight: 700;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    Text {
+                        text: "Cash received (₱)";
+                        width: 132px;
+                        font-size: 0.8125rem;
+                        color: Theme.ink-2;
+                        vertical-alignment: center;
+                    }
+
+                    cash-input := LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "Exact cash (optional)";
+                        text <=> PosState.cash-input;
+                        edited(val) => { PosActions.cash-edited(val); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: "Change due";
+                        font-size: 0.8125rem;
+                        color: Theme.ink-2;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    StatusPill {
+                        text: PosState.change-text;
+                        tone: PosState.change-tone;
+                    }
+                }
+
+                if PosState.checkout-hint != "" : Text {
+                    text: PosState.checkout-hint;
+                    wrap: word-wrap;
+                    font-size: 0.75rem;
+                    color: Theme.badge-fg(BadgeTone.warn);
+                }
+
+                complete-sale-btn := PrimaryButton {
+                    text: "Complete Sale";
+                    enabled: PosState.can-complete;
+                    clicked => { PosActions.complete-sale(); }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,312 @@
+import { LineEdit, ComboBox, Button, ListView } from "std-widgets.slint";
+import { Theme, BadgeTone } from "theme.slint";
+import { PrimaryButton, FilterChip, FormRow, ErrorBox, ModalFrame } from "components.slint";
+import { PosState, PosActions, PosModalKind } from "pos_globals.slint";
+
+export component AddLoadModal inherits ModalFrame {
+    title: "Add E-Load";
+    card-width: 520px;
+    escape => { PosActions.close-modal(); }
+
+    VerticalLayout {
+        spacing: 12px;
+
+        FormRow {
+            label: "Brand";
+
+            ComboBox {
+                horizontal-stretch: 1;
+                model: ["Smart", "TNT", "Globe", "TM"];
+                current-index <=> PosState.load-brand-index;
+                selected => { PosActions.load-brand-changed(self.current-index); }
+            }
+        }
+
+        FormRow {
+            label: "Recipient phone";
+
+            load-phone-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "09XXXXXXXXX";
+                text <=> PosState.load-phone;
+            }
+        }
+
+        FormRow {
+            label: "Load type";
+
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                alignment: start;
+                spacing: 8px;
+
+                FilterChip {
+                    label: "Regular Load";
+                    active: !PosState.load-is-promo;
+                    clicked => { PosActions.load-mode-changed(false); }
+                }
+
+                FilterChip {
+                    label: "Promo";
+                    active: PosState.load-is-promo;
+                    clicked => { PosActions.load-mode-changed(true); }
+                }
+            }
+        }
+
+        if !PosState.load-is-promo : VerticalLayout {
+            spacing: 12px;
+
+            FormRow {
+                label: "Amount (₱)";
+
+                load-amount-input := LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "e.g. 50";
+                    text <=> PosState.load-amount;
+                    edited(val) => { PosActions.load-amount-edited(val); }
+                }
+            }
+
+            FormRow {
+                label: "Customer price";
+
+                Text {
+                    text: PosState.load-price-preview;
+                    font-size: 0.9375rem;
+                    font-weight: 700;
+                    color: Theme.ink;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if PosState.load-is-promo : VerticalLayout {
+            spacing: 8px;
+
+            if PosState.promos.length == 0 : Rectangle {
+                height: 96px;
+                background: Theme.surface-alt;
+                border-radius: Theme.radius;
+
+                Text {
+                    text: "No active promos available for this brand.";
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if PosState.promos.length > 0 : ListView {
+                height: 180px;
+
+                for promo[i] in PosState.promos : Rectangle {
+                    height: 56px;
+                    background: PosState.selected-promo-index == i ? Theme.selected
+                        : (promo-touch.has-hover ? Theme.hover : transparent);
+                    border-radius: 6px;
+
+                    promo-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { PosState.selected-promo-index = i; }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 8px;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+
+                            Text {
+                                text: promo.code;
+                                font-size: 0.9375rem;
+                                font-weight: 600;
+                                color: Theme.ink;
+                            }
+
+                            Text {
+                                text: promo.description != "" ? promo.description : "Load \{promo.load-amount}";
+                                font-size: 0.75rem;
+                                color: Theme.ink-2;
+                                overflow: elide;
+                            }
+                        }
+
+                        Text {
+                            text: promo.price;
+                            font-size: 0.9375rem;
+                            font-weight: 700;
+                            color: Theme.ink;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.border;
+                    }
+                }
+            }
+        }
+
+        if PosState.form-error != "" : ErrorBox {
+            text: PosState.form-error;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            Button {
+                text: "Cancel";
+                clicked => { PosActions.close-modal(); }
+            }
+
+            submit-load-btn := PrimaryButton {
+                text: "Add Load";
+                clicked => { PosActions.submit-load-form(); }
+            }
+        }
+    }
+}
+
+export component ResolveLoadModal inherits ModalFrame {
+    title: "Mark E-Load Sent";
+    escape => { PosActions.close-modal(); }
+
+    VerticalLayout {
+        spacing: 12px;
+
+        Text {
+            text: PosState.resolve-target-summary;
+            wrap: word-wrap;
+            font-size: 0.875rem;
+            color: Theme.ink;
+        }
+
+        FormRow {
+            label: "Reference #";
+
+            resolve-ref-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Optional SMS trace / ref";
+                text <=> PosState.resolve-reference;
+            }
+        }
+
+        if PosState.form-error != "" : ErrorBox {
+            text: PosState.form-error;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            Button {
+                text: "Cancel";
+                clicked => { PosActions.close-modal(); }
+            }
+
+            confirm-sent-btn := PrimaryButton {
+                text: "Mark Sent";
+                clicked => { PosActions.confirm-mark-sent(); }
+            }
+        }
+    }
+}
+
+export component HeldSalesModal inherits ModalFrame {
+    title: "Held Sales";
+    card-width: 520px;
+    escape => { PosActions.close-modal(); }
+
+    VerticalLayout {
+        spacing: 12px;
+
+        if PosState.held-sales.length == 0 : Rectangle {
+            height: 120px;
+            background: Theme.surface-alt;
+            border-radius: Theme.radius;
+
+            Text {
+                text: "No held or paused sales right now.";
+                font-size: 0.875rem;
+                color: Theme.ink-2;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        if PosState.held-sales.length > 0 : ListView {
+            height: 240px;
+
+            for sale[i] in PosState.held-sales : Rectangle {
+                height: 64px;
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+
+                        Text {
+                            text: sale.title;
+                            font-size: 0.9375rem;
+                            font-weight: 600;
+                            color: Theme.ink;
+                        }
+
+                        Text {
+                            text: sale.summary;
+                            font-size: 0.75rem;
+                            color: Theme.ink-2;
+                            overflow: elide;
+                        }
+                    }
+
+                    Text {
+                        text: sale.total;
+                        font-size: 0.9375rem;
+                        font-weight: 700;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        PrimaryButton {
+                            text: "Resume";
+                            clicked => { PosActions.resume-held-sale(i); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+
+            Button {
+                text: "Close";
+                clicked => { PosActions.close-modal(); }
+            }
+        }
+    }
+}

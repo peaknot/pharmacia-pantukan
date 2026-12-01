@@ -1,20 +1,62 @@
 import { Button } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
-import { StatusPill, PrimaryButton } from "components.slint";
+import { StatusPill, PrimaryButton, NavTab } from "components.slint";
 import { InventoryState, InventoryActions, ModalKind, ProductRow, BatchRow, SelectedProductDetail } from "globals.slint";
+import {
+    AppScreen,
+    AppState,
+    AppActions,
+    PosModalKind,
+    PosProductRow,
+    CartGoodsRow,
+    CartLoadRow,
+    PromoOptionRow,
+    HeldSaleRow,
+    PosState,
+    PosActions,
+} from "pos_globals.slint";
 import { ProductListPane } from "product_list.slint";
 import { ProductInspectorPane } from "inspector.slint";
 import { ProductModal, ReceiveBatchModal } from "modals.slint";
+import { PosCatalogPane } from "pos_catalog.slint";
+import { PosCartPane } from "pos_cart.slint";
+import { AddLoadModal, ResolveLoadModal, HeldSalesModal } from "pos_modals.slint";
 
-export { BadgeTone, ModalKind, ProductRow, BatchRow, SelectedProductDetail, InventoryState, InventoryActions }
+export {
+    BadgeTone,
+    ModalKind,
+    ProductRow,
+    BatchRow,
+    SelectedProductDetail,
+    InventoryState,
+    InventoryActions,
+    AppScreen,
+    PosModalKind,
+    PosProductRow,
+    CartGoodsRow,
+    CartLoadRow,
+    PromoOptionRow,
+    HeldSaleRow,
+    AppState,
+    AppActions,
+    PosState,
+    PosActions,
+}
 
 export component MainWindow inherits Window {
-    title: "Pharmacia Pantukan — Inventory";
+    title: AppState.screen == AppScreen.pos ? "Pharmacia Pantukan — POS" : "Pharmacia Pantukan — Inventory";
     min-width: 960px;
     min-height: 620px;
     preferred-width: 1180px;
     preferred-height: 760px;
     background: Theme.bg;
+
+    private property <string> active-banner-text: AppState.screen == AppScreen.pos
+        ? PosState.banner-text
+        : InventoryState.banner-text;
+    private property <BadgeTone> active-banner-tone: AppState.screen == AppScreen.pos
+        ? PosState.banner-tone
+        : InventoryState.banner-tone;
 
     VerticalLayout {
         // Top bar
@@ -35,16 +77,67 @@ export component MainWindow inherits Window {
                     vertical-alignment: center;
                 }
 
-                Text {
-                    text: "Inventory";
-                    font-size: 0.9375rem;
-                    color: Theme.ink-2;
-                    vertical-alignment: center;
+                VerticalLayout {
+                    alignment: center;
+
+                    Rectangle {
+                        width: 1px;
+                        height: 24px;
+                        background: Theme.border;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        pos-tab := NavTab {
+                            label: "POS";
+                            active: AppState.screen == AppScreen.pos;
+                            clicked => {
+                                AppState.screen = AppScreen.pos;
+                                AppActions.select-screen(AppScreen.pos);
+                            }
+                        }
+
+                        inventory-tab := NavTab {
+                            label: "Inventory";
+                            active: AppState.screen == AppScreen.inventory;
+                            clicked => {
+                                AppState.screen = AppScreen.inventory;
+                                AppActions.select-screen(AppScreen.inventory);
+                            }
+                        }
+                    }
                 }
 
                 Rectangle { horizontal-stretch: 1; }
 
-                VerticalLayout {
+                if AppState.screen == AppScreen.pos : HorizontalLayout {
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        held-sales-btn := Button {
+                            text: "Held Sales (\{PosState.held-count})";
+                            clicked => { PosActions.open-held-sales(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        new-sale-btn := PrimaryButton {
+                            text: "+ New Sale";
+                            clicked => { PosActions.new-sale(); }
+                        }
+                    }
+                }
+
+                if AppState.screen == AppScreen.inventory : VerticalLayout {
                     alignment: center;
 
                     new-product-btn := PrimaryButton {
@@ -61,8 +154,21 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Master / detail
-        HorizontalLayout {
+        // Main workspace
+        if AppState.screen == AppScreen.pos : HorizontalLayout {
+            vertical-stretch: 1;
+
+            PosCatalogPane { horizontal-stretch: 1; }
+
+            Rectangle {
+                width: 1px;
+                background: Theme.border;
+            }
+
+            PosCartPane { }
+        }
+
+        if AppState.screen == AppScreen.inventory : HorizontalLayout {
             vertical-stretch: 1;
 
             ProductListPane { horizontal-stretch: 1; }
@@ -92,7 +198,9 @@ export component MainWindow inherits Window {
                 spacing: 12px;
 
                 Text {
-                    text: "\{InventoryState.product-count} products shown";
+                    text: AppState.screen == AppScreen.pos
+                        ? "\{PosState.product-count} active products · \{PosState.held-count} held"
+                        : "\{InventoryState.product-count} products shown";
                     font-size: 0.8125rem;
                     color: Theme.ink-2;
                     vertical-alignment: center;
@@ -100,15 +208,15 @@ export component MainWindow inherits Window {
 
                 Rectangle { horizontal-stretch: 1; }
 
-                if InventoryState.banner-text != "" : HorizontalLayout {
+                if root.active-banner-text != "" : HorizontalLayout {
                     spacing: 8px;
 
                     VerticalLayout {
                         alignment: center;
 
                         StatusPill {
-                            text: InventoryState.banner-text;
-                            tone: InventoryState.banner-tone;
+                            text: root.active-banner-text;
+                            tone: root.active-banner-tone;
                         }
                     }
 
@@ -117,7 +225,13 @@ export component MainWindow inherits Window {
 
                         Button {
                             text: "Dismiss";
-                            clicked => { InventoryActions.dismiss-banner(); }
+                            clicked => {
+                                if (AppState.screen == AppScreen.pos) {
+                                    PosActions.dismiss-banner();
+                                } else {
+                                    InventoryActions.dismiss-banner();
+                                }
+                            }
                         }
                     }
                 }
@@ -125,14 +239,35 @@ export component MainWindow inherits Window {
         }
     }
 
-    if InventoryState.modal == ModalKind.create-product || InventoryState.modal == ModalKind.edit-product : ProductModal {
+    if AppState.screen == AppScreen.inventory && (InventoryState.modal == ModalKind.create-product || InventoryState.modal == ModalKind.edit-product) : ProductModal {
         x: 0;
         y: 0;
         width: root.width;
         height: root.height;
     }
 
-    if InventoryState.modal == ModalKind.receive-batch : ReceiveBatchModal {
+    if AppState.screen == AppScreen.inventory && InventoryState.modal == ModalKind.receive-batch : ReceiveBatchModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.add-load : AddLoadModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.resolve-load : ResolveLoadModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.held-sales : HeldSalesModal {
         x: 0;
         y: 0;
         width: root.width;

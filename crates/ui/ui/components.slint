@@ -57,13 +57,16 @@ export component FilterChip inherits Rectangle {
 
 export component PrimaryButton inherits Rectangle {
     in property <string> text;
+    in property <bool> enabled: true;
     callback clicked();
 
-    background: touch.has-hover ? Theme.accent-hover : Theme.accent;
+    background: (root.enabled && touch.has-hover) ? Theme.accent-hover : Theme.accent;
+    opacity: root.enabled ? 1.0 : 0.5;
     border-radius: 6px;
     min-height: 36px;
     preferred-width: label.preferred-width + 32px;
     animate background { duration: 150ms; }
+    animate opacity { duration: 150ms; }
 
     label := Text {
         text: root.text;
@@ -75,7 +78,117 @@ export component PrimaryButton inherits Rectangle {
     }
 
     touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component NavTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    background: root.active ? Theme.accent-tint : (touch.has-hover ? Theme.hover : transparent);
+    border-radius: 6px;
+    min-height: 34px;
+    preferred-width: text-label.preferred-width + 28px;
+    animate background { duration: 150ms; }
+
+    text-label := Text {
+        text: root.label;
+        color: root.active ? Theme.accent : Theme.ink-2;
+        font-size: 0.875rem;
+        font-weight: root.active ? 700 : 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+export component FormRow inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 12px;
+
+    Text {
+        text: root.label;
+        width: 132px;
+        font-size: 0.8125rem;
+        color: Theme.ink-2;
+        vertical-alignment: center;
+    }
+
+    @children
+}
+
+export component ErrorBox inherits Rectangle {
+    in property <string> text;
+
+    background: Theme.badge-bg(BadgeTone.danger);
+    border-radius: 6px;
+    height: label.preferred-height + 16px;
+
+    label := Text {
+        x: 12px;
+        width: parent.width - 24px;
+        text: root.text;
+        wrap: word-wrap;
+        font-size: 0.8125rem;
+        color: Theme.badge-fg(BadgeTone.danger);
+        vertical-alignment: center;
+    }
+}
+
+export component ModalFrame inherits Rectangle {
+    in property <string> title;
+    in property <length> card-width: 480px;
+    callback escape();
+
+    background: Theme.scrim;
+
+    FocusScope {
+        init => { self.focus(); }
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.escape();
+                return accept;
+            }
+            return reject;
+        }
+
+        // Click outside the card closes the modal.
+        TouchArea {
+            clicked => { root.escape(); }
+        }
+
+        Rectangle {
+            width: root.card-width;
+            height: body.preferred-height;
+            background: Theme.surface;
+            border-radius: 12px;
+            border-color: Theme.border;
+            border-width: 1px;
+
+            // Swallow clicks inside the card.
+            TouchArea { }
+
+            body := VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+
+                Text {
+                    text: root.title;
+                    font-size: 1.125rem;
+                    font-weight: 700;
+                    color: Theme.ink;
+                }
+
+                @children
+            }
+        }
     }
 }
