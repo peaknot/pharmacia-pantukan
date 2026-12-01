@@ -1,7 +1,9 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use thiserror::Error;
 
-use crate::model::{BatchDeduction, BatchId, NewStockBatch, PriceCents, ProductId, StockBatch};
+use crate::model::{
+    BatchDeduction, BatchDiscard, BatchId, NewStockBatch, PriceCents, ProductId, StockBatch,
+};
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum StockError {
@@ -15,6 +17,10 @@ pub enum StockError {
         requested: u32,
         available: u32,
     },
+    #[error("batch {batch_id} is not expired")]
+    BatchNotExpired { batch_id: BatchId },
+    #[error("batch {batch_id} has no remaining stock to discard")]
+    BatchEmpty { batch_id: BatchId },
 }
 
 pub fn validate_new_batch(batch: NewStockBatch) -> Result<(NewStockBatch, PriceCents), StockError> {
@@ -75,6 +81,45 @@ pub fn next_sellable_expiry(
         .filter(|b| is_eligible(b, product_id, today))
         .filter_map(|b| b.expiry)
         .min()
+}
+
+pub fn effective_next_expiry(
+    batches: &[StockBatch],
+    product_id: ProductId,
+    today: NaiveDate,
+) -> Option<NaiveDate> {
+    let has_eligible = batches.iter().any(|b| is_eligible(b, product_id, today));
+    if has_eligible {
+        next_sellable_expiry(batches, product_id, today)
+    } else {
+        batches
+            .iter()
+            .filter(|b| b.product_id == product_id && b.qty_on_hand > 0)
+            .filter_map(|b| b.expiry)
+            .min()
+    }
+}
+
+pub fn discard_expired_batch(
+    batch: StockBatch,
+    now: DateTime<Utc>,
+    today: NaiveDate,
+) -> Result<StockBatch, StockError> {
+    if batch.qty_on_hand == 0 {
+        return Err(StockError::BatchEmpty { batch_id: batch.id });
+    }
+    if batch.expiry.is_none_or(|d| d >= today) {
+        return Err(StockError::BatchNotExpired { batch_id: batch.id });
+    }
+    let prev_discarded = batch.discarded.map_or(0, |d| d.qty);
+    Ok(StockBatch {
+        qty_on_hand: 0,
+        discarded: Some(BatchDiscard {
+            qty: prev_discarded + batch.qty_on_hand,
+            discarded_at: now,
+        }),
+        ..batch
+    })
 }
 
 pub fn derive_unit_cost(
@@ -292,6 +337,7 @@ mod tests {
             unit_cost,
             expiry,
             received_at,
+            discarded: None,
         }
     }
 
@@ -577,5 +623,106 @@ mod tests {
         assert_eq!(sellable_qty(&undated_only, pid, today), 6);
         assert_eq!(expired_qty(&undated_only, pid, today), 0);
         assert_eq!(next_sellable_expiry(&undated_only, pid, today), None);
+    }
+
+    #[test]
+    fn effective_next_expiry_prefers_valid_stock_and_falls_back_to_expired() {
+        let today = date(2026, 11, 24);
+        let pid = ProductId(10);
+
+        // Out of stock / depleted-only -> None
+        assert_eq!(effective_next_expiry(&[], pid, today), None);
+        let depleted = vec![batch(1, 10, 0, Some(date(2026, 10, 1)), ts(8))];
+        assert_eq!(effective_next_expiry(&depleted, pid, today), None);
+
+        // Expired-only -> earliest expired date, ignoring other products
+        let expired_only = vec![
+            batch(1, 10, 4, Some(date(2026, 11, 1)), ts(8)),
+            batch(2, 10, 2, Some(date(2026, 10, 1)), ts(7)),
+            batch(3, 99, 5, Some(date(2026, 9, 1)), ts(6)),
+        ];
+        assert_eq!(
+            effective_next_expiry(&expired_only, pid, today),
+            Some(date(2026, 10, 1))
+        );
+
+        // Dated valid + expired -> earliest valid date
+        let dated_valid_and_expired = vec![
+            batch(1, 10, 4, Some(date(2026, 10, 1)), ts(7)),
+            batch(2, 10, 20, Some(date(2027, 6, 1)), ts(8)),
+            batch(3, 10, 5, None, ts(9)),
+        ];
+        assert_eq!(
+            effective_next_expiry(&dated_valid_and_expired, pid, today),
+            Some(date(2027, 6, 1))
+        );
+
+        // Undated valid + expired -> None (active sellable stock has no expiry)
+        let undated_valid_and_expired = vec![
+            batch(1, 10, 4, Some(date(2026, 10, 1)), ts(7)),
+            batch(2, 10, 10, None, ts(8)),
+        ];
+        assert_eq!(effective_next_expiry(&undated_valid_and_expired, pid, today), None);
+    }
+
+    #[test]
+    fn discard_expired_batch_zeroes_expired_and_rejects_non_expired_or_empty() {
+        let today = date(2026, 11, 24);
+        let now = ts(12);
+
+        let expired = batch(1, 10, 4, Some(date(2026, 11, 23)), ts(8));
+        let discarded = discard_expired_batch(expired, now, today).unwrap();
+        assert_eq!(discarded.qty_on_hand, 0);
+        assert_eq!(
+            discarded.discarded,
+            Some(BatchDiscard {
+                qty: 4,
+                discarded_at: now,
+            })
+        );
+
+        // Already discarded (qty_on_hand == 0) -> BatchEmpty
+        assert_eq!(
+            discard_expired_batch(discarded, now, today),
+            Err(StockError::BatchEmpty {
+                batch_id: BatchId(1)
+            })
+        );
+
+        // Depleted batch -> BatchEmpty
+        let depleted = batch(2, 10, 0, Some(date(2026, 10, 1)), ts(8));
+        assert_eq!(
+            discard_expired_batch(depleted, now, today),
+            Err(StockError::BatchEmpty {
+                batch_id: BatchId(2)
+            })
+        );
+
+        // Expiring today -> still sellable -> BatchNotExpired
+        let expiring_today = batch(3, 10, 5, Some(today), ts(8));
+        assert_eq!(
+            discard_expired_batch(expiring_today, now, today),
+            Err(StockError::BatchNotExpired {
+                batch_id: BatchId(3)
+            })
+        );
+
+        // Future dated -> BatchNotExpired
+        let future = batch(4, 10, 5, Some(date(2027, 1, 1)), ts(8));
+        assert_eq!(
+            discard_expired_batch(future, now, today),
+            Err(StockError::BatchNotExpired {
+                batch_id: BatchId(4)
+            })
+        );
+
+        // Undated -> BatchNotExpired
+        let undated = batch(5, 10, 5, None, ts(8));
+        assert_eq!(
+            discard_expired_batch(undated, now, today),
+            Err(StockError::BatchNotExpired {
+                batch_id: BatchId(5)
+            })
+        );
     }
 }
