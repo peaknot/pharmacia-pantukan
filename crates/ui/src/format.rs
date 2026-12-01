@@ -391,20 +391,16 @@ pub fn to_batch_rows(
                 None => "No expiry".into(),
             };
 
-            let received_text = match batch.discarded {
-                Some(d) => slint::format!(
-                    "Received {} · Discarded {}",
-                    batch.received_at.date_naive(),
-                    d.qty
-                ),
-                None => slint::format!("Received {}", batch.received_at.date_naive()),
+            let qty_text = match batch.discarded {
+                Some(d) => slint::format!("{} / {} discarded", d.qty, batch.qty_received),
+                None => slint::format!("{} / {}", batch.qty_on_hand, batch.qty_received),
             };
 
             BatchRow {
-                qty_text: slint::format!("{} / {}", batch.qty_on_hand, batch.qty_received),
+                qty_text,
                 unit_cost: slint::format!("{}/unit ({})", batch.unit_cost, batch.total_cost),
                 expiry_text,
-                received_text,
+                received_text: slint::format!("Received {}", batch.received_at.date_naive()),
                 tag_text: tag_text.into(),
                 tag_tone,
                 is_next_fefo,
@@ -876,11 +872,12 @@ mod tests {
         assert!(rows[3].depleted);
         assert!(!rows[3].can_discard);
 
+        assert_eq!(rows[4].qty_text, "4 / 10 discarded");
         assert_eq!(rows[4].tag_text, "DISCARDED");
         assert_eq!(rows[4].tag_tone, BadgeTone::Muted);
         assert!(rows[4].depleted);
         assert!(!rows[4].can_discard);
-        assert_eq!(rows[4].received_text, "Received 2026-08-20 · Discarded 4");
+        assert_eq!(rows[4].received_text, "Received 2026-08-20");
     }
 
     #[test]

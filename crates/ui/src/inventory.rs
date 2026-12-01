@@ -8,10 +8,11 @@ use pharmacia_core::db::operations::product::{
 };
 use pharmacia_core::logic::stock::next_fefo_batch_id;
 use pharmacia_core::model::{
-    ExpiryFilter, NewStockBatch, Product, ProductFilter, ProductId, ProductSortBy,
+    BatchId, ExpiryFilter, NewStockBatch, Product, ProductFilter, ProductId, ProductSortBy,
     ProductWithStock, SortDir, StockBatch,
 };
 use rusqlite::Connection;
+use slint::SharedString;
 
 use crate::SharedConn;
 use crate::format::{
@@ -125,6 +126,7 @@ pub struct InventoryController {
     products: Vec<ProductWithStock>,
     selected_id: Option<ProductId>,
     batches: Vec<StockBatch>,
+    pending_discard_batch: Option<BatchId>,
     clock: fn() -> DateTime<Utc>,
 }
 
@@ -151,6 +153,7 @@ impl InventoryController {
             products: Vec::new(),
             selected_id: None,
             batches: Vec::new(),
+            pending_discard_batch: None,
             clock,
         };
         ctrl.refresh()?;
@@ -215,6 +218,7 @@ impl InventoryController {
             return Ok(());
         };
         self.selected_id = Some(item.product.id);
+        self.pending_discard_batch = None;
         self.batches = list_product_batches(&self.conn.borrow(), item.product.id)?;
         Ok(())
     }
@@ -293,6 +297,50 @@ impl InventoryController {
         Ok(batch)
     }
 
+    pub fn open_discard_batch(&mut self, batch_row: usize) -> Result<SharedString, String> {
+        let item = self
+            .selected_item()
+            .ok_or_else(|| "Select a product first.".to_owned())?;
+        let batch = self
+            .batches
+            .get(batch_row)
+            .ok_or_else(|| "Select an expired batch to discard.".to_owned())?;
+
+        if batch.qty_on_hand == 0 {
+            return Err("Batch has no remaining stock to discard.".to_owned());
+        }
+        let today = (self.clock)().date_naive();
+        let Some(exp) = batch.expiry.filter(|&d| d < today) else {
+            return Err("Only expired batches can be discarded.".to_owned());
+        };
+
+        let name = item.product.name.clone();
+        let qty = batch.qty_on_hand;
+        let unit_word = if qty == 1 { "unit" } else { "units" };
+        self.pending_discard_batch = Some(batch.id);
+        Ok(slint::format!("{name} · {qty} expired {unit_word} · Exp {exp}"))
+    }
+
+    pub fn cancel_discard_batch(&mut self) {
+        self.pending_discard_batch = None;
+    }
+
+    pub fn confirm_discard_batch(&mut self) -> Result<StockBatch, String> {
+        let batch_id = self
+            .pending_discard_batch
+            .take()
+            .ok_or_else(|| "Select an expired batch to discard.".to_owned())?;
+        let now = (self.clock)();
+        let today = now.date_naive();
+        let discarded = {
+            let mut conn = self.conn.borrow_mut();
+            product::discard_expired_batch(&mut conn, batch_id, now, today)
+                .map_err(|e| e.to_string())?
+        };
+        self.refresh().map_err(|e| e.to_string())?;
+        Ok(discarded)
+    }
+
     pub fn snapshot(&self) -> InventorySnapshot {
         let today = (self.clock)().date_naive();
         let products = self
@@ -347,6 +395,7 @@ impl InventoryController {
             .is_some_and(|id| self.products.iter().any(|item| item.product.id == id));
         if !keep_selected {
             self.selected_id = self.products.first().map(|item| item.product.id);
+            self.pending_discard_batch = None;
         }
 
         self.batches = match self.selected_id {
@@ -360,6 +409,15 @@ impl InventoryController {
             }
             None => Vec::new(),
         };
+
+        if let Some(bid) = self.pending_discard_batch
+            && !self
+                .batches
+                .iter()
+                .any(|b| b.id == bid && b.qty_on_hand > 0)
+        {
+            self.pending_discard_batch = None;
+        }
         Ok(())
     }
 
@@ -578,5 +636,84 @@ mod tests {
         assert_eq!(after_edit.detail.category_label, "Food");
         assert_eq!(after_edit.detail.price, "₱11.50");
         assert!(after_edit.detail.has_price_override);
+    }
+
+    #[test]
+    fn receiving_valid_batch_on_expired_product_updates_status_keeps_expired_filter_until_discarded()
+    {
+        let mut conn = open_in_memory().unwrap();
+        assert!(seed_demo_if_empty(&mut conn, fixed_now()).unwrap());
+
+        let mut ctrl = InventoryController::with_clock(conn, fixed_now).unwrap();
+
+        // Amoxicillin is row 0 in default NameAsc active list and starts expired-only (4 units).
+        let before = ctrl.snapshot();
+        assert_eq!(before.detail.name, "Amoxicillin");
+        assert_eq!(before.detail.on_hand, "4");
+        assert!(before.detail.next_expiry_text.starts_with("Expired "));
+        assert_eq!(before.detail.expired_warning_text, "");
+        assert!(before.products[0].expiry_text.starts_with("Expired "));
+        assert_eq!(before.products[0].expired_warning_text, "");
+        assert_eq!(before.batches.len(), 1);
+        assert!(before.batches[0].can_discard);
+
+        // Receive 20 valid units expiring 2027-06-01.
+        ctrl.receive_batch_for_selected("20", "140.00", "2027-06-01")
+            .unwrap();
+
+        let after_restock = ctrl.snapshot();
+        assert_eq!(after_restock.detail.on_hand, "24");
+        assert_eq!(after_restock.detail.next_expiry_text, "2027-06-01");
+        assert_eq!(after_restock.detail.expired_warning_text, "4 expired");
+        assert_eq!(after_restock.products[0].on_hand, "24");
+        assert_eq!(after_restock.products[0].expiry_text, "Exp 2027-06-01");
+        assert_eq!(after_restock.products[0].expired_warning_text, "4 expired");
+        assert_eq!(after_restock.batches.len(), 2);
+        assert_eq!(after_restock.batches[0].tag_text, "EXPIRED");
+        assert!(after_restock.batches[0].can_discard);
+        assert_eq!(after_restock.batches[1].tag_text, "NEXT FEFO");
+        assert!(!after_restock.batches[1].can_discard);
+
+        // Rejects discarding the valid NEXT FEFO batch.
+        assert!(ctrl.open_discard_batch(1).is_err());
+
+        // Switching to the Expired preset still shows Amoxicillin while expired units remain.
+        ctrl.set_preset_index(2).unwrap();
+        let in_expired = ctrl.snapshot();
+        assert_eq!(in_expired.products.len(), 1);
+        assert_eq!(in_expired.products[0].name, "Amoxicillin");
+        assert_eq!(in_expired.products[0].expiry_text, "Exp 2027-06-01");
+        assert_eq!(in_expired.products[0].expired_warning_text, "4 expired");
+
+        // Open and confirm discarding the expired batch.
+        let summary = ctrl.open_discard_batch(0).unwrap();
+        assert!(summary.contains("Amoxicillin · 4 expired units · Exp "));
+        let discarded = ctrl.confirm_discard_batch().unwrap();
+        assert_eq!(discarded.qty_on_hand, 0);
+        assert_eq!(discarded.discarded.unwrap().qty, 4);
+
+        // Amoxicillin leaves the Expired preset once its expired batch is discarded.
+        assert!(ctrl.snapshot().products.is_empty());
+
+        // Back in All, Amoxicillin shows 20 valid units, no expired warning, and DISCARDED history.
+        ctrl.set_preset_index(0).unwrap();
+        let after_discard = ctrl.snapshot();
+        assert_eq!(after_discard.detail.name, "Amoxicillin");
+        assert_eq!(after_discard.detail.on_hand, "20");
+        assert_eq!(after_discard.detail.next_expiry_text, "2027-06-01");
+        assert_eq!(after_discard.detail.expired_warning_text, "");
+        assert_eq!(after_discard.products[0].expiry_text, "Exp 2027-06-01");
+        assert_eq!(after_discard.products[0].expired_warning_text, "");
+        assert_eq!(after_discard.batches.len(), 2);
+        assert_eq!(after_discard.batches[0].tag_text, "NEXT FEFO");
+        assert!(!after_discard.batches[0].can_discard);
+        assert_eq!(after_discard.batches[1].qty_text, "4 / 4 discarded");
+        assert_eq!(after_discard.batches[1].tag_text, "DISCARDED");
+        assert!(after_discard.batches[1].depleted);
+        assert!(!after_discard.batches[1].can_discard);
+        assert!(!after_discard.batches[1].received_text.contains("Discarded"));
+
+        // Rejects discarding an already-discarded batch.
+        assert!(ctrl.open_discard_batch(1).is_err());
     }
 }

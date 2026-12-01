@@ -108,8 +108,11 @@ fn bind_app_actions(
         ui.global::<AppState>().set_screen(screen);
 
         resolve_row.set(None);
+        inv_ctrl.borrow_mut().cancel_discard_batch();
         ui.global::<PosState>().set_modal(PosModalKind::None);
-        ui.global::<InventoryState>().set_modal(ModalKind::None);
+        let inv_state = ui.global::<InventoryState>();
+        inv_state.set_discard_batch_summary(SharedString::new());
+        inv_state.set_modal(ModalKind::None);
 
         match screen {
             AppScreen::Pos => {
@@ -640,11 +643,33 @@ fn bind_inventory_actions(
     }
 
     {
-        let ui_w = ui.as_weak();
+        let (ui_w, ctrl) = (ui.as_weak(), ctrl.clone());
+        actions.on_open_discard_batch(move |idx| {
+            let Ok(row) = usize::try_from(idx) else {
+                return;
+            };
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            match c.open_discard_batch(row) {
+                Ok(summary) => {
+                    let state = ui.global::<InventoryState>();
+                    state.set_discard_batch_summary(summary);
+                    state.set_form_error(SharedString::new());
+                    state.set_modal(ModalKind::DiscardBatch);
+                }
+                Err(err) => show_inventory_error(&ui, &err),
+            }
+        });
+    }
+
+    {
+        let (ui_w, ctrl) = (ui.as_weak(), ctrl.clone());
         actions.on_close_modal(move || {
             let Some(ui) = ui_w.upgrade() else { return };
+            ctrl.borrow_mut().cancel_discard_batch();
             let state = ui.global::<InventoryState>();
             state.set_form_error(SharedString::new());
+            state.set_discard_batch_summary(SharedString::new());
             state.set_modal(ModalKind::None);
         });
     }
@@ -702,6 +727,31 @@ fn bind_inventory_actions(
                         batch.qty_received,
                         batch.unit_cost
                     ));
+                    sync_inventory_ui(&ui, &c, &models);
+                }
+                Err(err) => {
+                    state.set_form_error(err.into());
+                }
+            }
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_confirm_discard_batch(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let state = ui.global::<InventoryState>();
+            let mut c = ctrl.borrow_mut();
+
+            match c.confirm_discard_batch() {
+                Ok(batch) => {
+                    let qty = batch.discarded.map_or(0, |d| d.qty);
+                    let unit_word = if qty == 1 { "unit" } else { "units" };
+                    state.set_modal(ModalKind::None);
+                    state.set_form_error(SharedString::new());
+                    state.set_discard_batch_summary(SharedString::new());
+                    state.set_banner_tone(BadgeTone::Good);
+                    state.set_banner_text(slint::format!("Discarded {qty} expired {unit_word}"));
                     sync_inventory_ui(&ui, &c, &models);
                 }
                 Err(err) => {
