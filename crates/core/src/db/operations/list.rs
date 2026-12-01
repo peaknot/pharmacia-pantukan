@@ -5,11 +5,13 @@ use rusqlite::{Connection, ToSql};
 
 use crate::db::DbError;
 use crate::db::operations::{
-    BASE_SELECT, build_product_with_stock, like_contains_patterns, load_batches_for_products,
-    map_product_base_row, order_by_clause, push_param,
+    BASE_SELECT, PRODUCT_SELECT, build_product_with_stock, build_sellable_product,
+    like_contains_patterns, load_batches_for_products, map_product_base_row, map_product_columns,
+    order_by_clause, push_param,
 };
 use crate::model::{
-    ExpiryFilter, ProductFilter, ProductId, ProductSortBy, ProductWithStock, SortDir,
+    CategoryKind, ExpiryFilter, ProductFilter, ProductId, ProductSortBy, ProductStatus,
+    ProductWithStock, SellableProduct, SortDir,
 };
 
 pub fn list_products(
@@ -27,6 +29,70 @@ pub fn list_products(
     }
 }
 
+pub fn list_sellable_products(
+    conn: &Connection,
+    query: Option<&str>,
+    category: Option<CategoryKind>,
+    today: NaiveDate,
+) -> Result<Vec<SellableProduct>, DbError> {
+    if conn.is_autocommit() {
+        let tx = conn.unchecked_transaction()?;
+        let items = load_sellable_products(&tx, query, category, today)?;
+        tx.commit()?;
+        Ok(items)
+    } else {
+        load_sellable_products(conn, query, category, today)
+    }
+}
+
+fn load_sellable_products(
+    conn: &Connection,
+    query: Option<&str>,
+    category: Option<CategoryKind>,
+    today: NaiveDate,
+) -> Result<Vec<SellableProduct>, DbError> {
+    let mut sql = String::from(PRODUCT_SELECT);
+    let mut clauses: Vec<String> = Vec::new();
+    let mut params: Vec<Box<dyn ToSql>> = Vec::new();
+
+    let status_idx = push_param(&mut params, ProductStatus::Active);
+    clauses.push(format!("p.status = ?{status_idx}"));
+
+    if let Some(cat) = category {
+        let i = push_param(&mut params, cat);
+        clauses.push(format!("p.category = ?{i}"));
+    }
+
+    push_search_clauses(&mut params, &mut clauses, query);
+
+    sql.push_str(" WHERE ");
+    sql.push_str(&clauses.join(" AND "));
+    sql.push_str(" ORDER BY ");
+    sql.push_str(order_by_clause(ProductSortBy::Name, SortDir::Asc));
+
+    let mut stmt = conn.prepare(&sql)?;
+    let param_refs: Vec<&dyn ToSql> = params.iter().map(Box::as_ref).collect();
+    let products = stmt
+        .query_map(param_refs.as_slice(), map_product_columns)?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let ids: Vec<ProductId> = products.iter().map(|p| p.id).collect();
+    let batches_by_product = load_batches_for_products(conn, &ids)?;
+
+    let sellable = products
+        .into_iter()
+        .map(|product| {
+            let batches = batches_by_product
+                .get(&product.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            build_sellable_product(product, batches, today)
+        })
+        .collect();
+
+    Ok(sellable)
+}
+
 fn load_products(
     conn: &Connection,
     filter: &ProductFilter,
@@ -36,15 +102,7 @@ fn load_products(
     let mut clauses: Vec<String> = Vec::new();
     let mut params: Vec<Box<dyn ToSql>> = Vec::new();
 
-    if let Some(raw) = filter.query.as_deref() {
-        for pattern in like_contains_patterns(raw) {
-            let i = push_param(&mut params, pattern);
-            clauses.push(format!(
-                r"(p.name LIKE ?{i} ESCAPE '\' OR p.brand_name LIKE ?{i} ESCAPE '\' OR p.strength LIKE ?{i} ESCAPE '\' OR p.size LIKE ?{i} ESCAPE '\')"
-            ));
-        }
-    }
-
+    push_search_clauses(&mut params, &mut clauses, filter.query.as_deref());
     resolve_filters(&mut params, &mut clauses, filter);
     resolve_expiry_filter(&mut params, &mut clauses, filter);
     resolve_query_statement(&mut sql, &clauses, filter);
@@ -98,6 +156,21 @@ fn matches_price_bounds(item: &ProductWithStock, filter: &ProductFilter) -> bool
         return false;
     }
     true
+}
+
+fn push_search_clauses(
+    params: &mut Vec<Box<dyn ToSql>>,
+    clauses: &mut Vec<String>,
+    query: Option<&str>,
+) {
+    if let Some(raw) = query {
+        for pattern in like_contains_patterns(raw) {
+            let i = push_param(params, pattern);
+            clauses.push(format!(
+                r"(p.name LIKE ?{i} ESCAPE '\' OR p.brand_name LIKE ?{i} ESCAPE '\' OR p.strength LIKE ?{i} ESCAPE '\' OR p.size LIKE ?{i} ESCAPE '\')"
+            ));
+        }
+    }
 }
 
 fn resolve_filters(

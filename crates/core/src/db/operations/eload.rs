@@ -1,0 +1,218 @@
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, TransactionBehavior, params};
+use thiserror::Error;
+
+use crate::db::DbError;
+use crate::db::operations::{like_contains_patterns, push_param};
+use crate::logic;
+use crate::logic::eload::ELoadError;
+use crate::model::{
+    LoadBrand, MarkupRate, Network, NetworkMarkup, NewPromo, Promo, PromoFilter, PromoId,
+};
+
+const PROMO_BASE_SELECT: &str = "\
+SELECT id,
+       brand,
+       code,
+       description,
+       load_amount_cents,
+       price_cents,
+       status
+FROM eload_promo";
+
+#[derive(Debug, Error)]
+pub enum ELoadOpError {
+    #[error(transparent)]
+    Db(#[from] DbError),
+    #[error(transparent)]
+    ELoad(#[from] ELoadError),
+    #[error("promo {} not found", .0.0)]
+    PromoNotFound(PromoId),
+    #[error("promo code '{code}' already exists for {brand:?}")]
+    DuplicatePromoCode { brand: LoadBrand, code: String },
+}
+
+impl From<rusqlite::Error> for ELoadOpError {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Db(DbError::Sqlite(err))
+    }
+}
+
+pub fn create_promo(conn: &mut Connection, new_promo: NewPromo) -> Result<Promo, ELoadOpError> {
+    let valid = logic::eload::validate_new_promo(new_promo)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    tx.execute(
+        "INSERT INTO eload_promo (brand, code, description, load_amount_cents, price_cents, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            valid.brand,
+            &valid.code,
+            valid.description.as_deref(),
+            valid.load_amount,
+            valid.price,
+            valid.status,
+        ],
+    )
+    .map_err(|err| map_promo_write_err(err, valid.brand, &valid.code))?;
+
+    let id = PromoId(tx.last_insert_rowid());
+    tx.commit()?;
+
+    Ok(Promo {
+        id,
+        brand: valid.brand,
+        code: valid.code,
+        description: valid.description,
+        load_amount: valid.load_amount,
+        price: valid.price,
+        status: valid.status,
+    })
+}
+
+pub fn update_promo(conn: &mut Connection, promo: Promo) -> Result<Promo, ELoadOpError> {
+    let valid = logic::eload::validate_promo(promo)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    let changed = tx
+        .execute(
+            "UPDATE eload_promo
+             SET brand = ?1,
+                 code = ?2,
+                 description = ?3,
+                 load_amount_cents = ?4,
+                 price_cents = ?5,
+                 status = ?6
+             WHERE id = ?7",
+            params![
+                valid.brand,
+                &valid.code,
+                valid.description.as_deref(),
+                valid.load_amount,
+                valid.price,
+                valid.status,
+                valid.id,
+            ],
+        )
+        .map_err(|err| map_promo_write_err(err, valid.brand, &valid.code))?;
+
+    if changed == 0 {
+        return Err(ELoadOpError::PromoNotFound(valid.id));
+    }
+
+    tx.commit()?;
+    Ok(valid)
+}
+
+pub fn get_promo(conn: &Connection, id: PromoId) -> Result<Option<Promo>, DbError> {
+    let sql = format!("{PROMO_BASE_SELECT} WHERE id = ?1");
+    let promo = conn
+        .query_row(&sql, params![id], map_promo_row)
+        .optional()?;
+    Ok(promo)
+}
+
+pub fn list_promos(conn: &Connection, filter: &PromoFilter) -> Result<Vec<Promo>, DbError> {
+    let mut sql = String::from(PROMO_BASE_SELECT);
+    let mut clauses: Vec<String> = Vec::new();
+    let mut params: Vec<Box<dyn ToSql>> = Vec::new();
+
+    if let Some(brand) = filter.brand {
+        let i = push_param(&mut params, brand);
+        clauses.push(format!("brand = ?{i}"));
+    }
+
+    if let Some(status) = filter.status {
+        let i = push_param(&mut params, status);
+        clauses.push(format!("status = ?{i}"));
+    }
+
+    if let Some(raw) = filter.query.as_deref() {
+        for pattern in like_contains_patterns(raw) {
+            let i = push_param(&mut params, pattern);
+            clauses.push(format!(
+                r"(code LIKE ?{i} ESCAPE '\' OR description LIKE ?{i} ESCAPE '\')"
+            ));
+        }
+    }
+
+    if !clauses.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&clauses.join(" AND "));
+    }
+
+    sql.push_str(" ORDER BY brand ASC, code COLLATE NOCASE ASC, id ASC");
+
+    let mut stmt = conn.prepare(&sql)?;
+    let param_refs: Vec<&dyn ToSql> = params.iter().map(Box::as_ref).collect();
+    let promos = stmt
+        .query_map(param_refs.as_slice(), map_promo_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(promos)
+}
+
+pub fn get_markup(conn: &Connection, network: Network) -> Result<MarkupRate, DbError> {
+    let rate = conn
+        .query_row(
+            "SELECT rate_bp FROM eload_markup WHERE network = ?1",
+            params![network],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(rate.unwrap_or(MarkupRate::ZERO))
+}
+
+pub fn list_markups(conn: &Connection) -> Result<Vec<NetworkMarkup>, DbError> {
+    let mut stmt = conn.prepare("SELECT network, rate_bp FROM eload_markup ORDER BY network ASC")?;
+    let markups = stmt
+        .query_map([], |row| {
+            Ok(NetworkMarkup {
+                network: row.get(0)?,
+                markup: row.get(1)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(markups)
+}
+
+pub fn set_markup(
+    conn: &mut Connection,
+    network: Network,
+    rate: MarkupRate,
+) -> Result<MarkupRate, ELoadOpError> {
+    let valid = logic::eload::validate_markup(rate)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    tx.execute(
+        "INSERT INTO eload_markup (network, rate_bp)
+         VALUES (?1, ?2)
+         ON CONFLICT (network) DO UPDATE SET rate_bp = excluded.rate_bp",
+        params![network, valid],
+    )?;
+
+    tx.commit()?;
+    Ok(valid)
+}
+
+fn map_promo_row(row: &Row<'_>) -> rusqlite::Result<Promo> {
+    Ok(Promo {
+        id: row.get(0)?,
+        brand: row.get(1)?,
+        code: row.get(2)?,
+        description: row.get(3)?,
+        load_amount: row.get(4)?,
+        price: row.get(5)?,
+        status: row.get(6)?,
+    })
+}
+
+fn map_promo_write_err(err: rusqlite::Error, brand: LoadBrand, code: &str) -> ELoadOpError {
+    if let rusqlite::Error::SqliteFailure(ffi_err, _) = &err
+        && ffi_err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+    {
+        return ELoadOpError::DuplicatePromoCode {
+            brand,
+            code: code.to_owned(),
+        };
+    }
+    ELoadOpError::from(err)
+}

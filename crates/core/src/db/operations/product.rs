@@ -11,7 +11,7 @@ use crate::model::{
 };
 
 pub use super::get::get_product;
-pub use super::list::list_products;
+pub use super::list::{list_products, list_sellable_products};
 
 #[derive(Debug, Error)]
 pub enum ProductOpError {
