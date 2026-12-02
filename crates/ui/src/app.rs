@@ -2,15 +2,18 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use pharmacia_core::db::DbError;
+use pharmacia_core::model::Network;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
-use crate::format::ProductFormValues;
+use crate::eload::ELoadController;
+use crate::format::{ProductFormValues, PromoFormValues};
 use crate::inventory::InventoryController;
 use crate::pos::PosController;
 use crate::{
     AppActions, AppScreen, AppState, BadgeTone, BatchRow, CartGoodsRow, CartLoadRow,
-    HeldSaleRow, InventoryActions, InventoryState, MainWindow, ModalKind, PosActions,
-    PosModalKind, PosProductRow, PosState, ProductRow, PromoOptionRow,
+    ELoadActions, ELoadModalKind, ELoadPromoRow, ELoadState, HeldSaleRow, InventoryActions,
+    InventoryState, MainWindow, ModalKind, PosActions, PosModalKind, PosProductRow, PosState,
+    ProductRow, PromoOptionRow,
 };
 
 struct InventoryModels {
@@ -47,15 +50,40 @@ impl PosModels {
     }
 }
 
+struct ELoadModels {
+    promos: Rc<VecModel<ELoadPromoRow>>,
+}
+
+impl ELoadModels {
+    fn new() -> Self {
+        Self {
+            promos: Rc::new(VecModel::default()),
+        }
+    }
+}
+
+struct AppContext {
+    pos_ctrl: Rc<RefCell<PosController>>,
+    pos_models: Rc<PosModels>,
+    inv_ctrl: Rc<RefCell<InventoryController>>,
+    inv_models: Rc<InventoryModels>,
+    eload_ctrl: Rc<RefCell<ELoadController>>,
+    eload_models: Rc<ELoadModels>,
+    resolve_row: Rc<Cell<Option<usize>>>,
+}
+
 pub fn bind(
     ui: &MainWindow,
     pos_controller: PosController,
     inventory_controller: InventoryController,
+    eload_controller: ELoadController,
 ) {
     let pos_ctrl = Rc::new(RefCell::new(pos_controller));
     let inv_ctrl = Rc::new(RefCell::new(inventory_controller));
+    let eload_ctrl = Rc::new(RefCell::new(eload_controller));
     let pos_models = Rc::new(PosModels::new());
     let inv_models = Rc::new(InventoryModels::new());
+    let eload_models = Rc::new(ELoadModels::new());
     let resolve_row = Rc::new(Cell::new(None));
 
     {
@@ -82,54 +110,80 @@ pub fn bind(
         sync_inventory_ui(ui, &inv_ctrl.borrow(), &inv_models);
     }
 
-    bind_app_actions(ui, &pos_ctrl, &pos_models, &inv_ctrl, &inv_models, &resolve_row);
+    {
+        let state = ui.global::<ELoadState>();
+        state.set_promos(ModelRc::from(eload_models.promos.clone()));
+        let c = eload_ctrl.borrow();
+        state.set_search_query(c.query().into());
+        state.set_brand_index(c.brand_index());
+        state.set_status_index(c.status_index());
+        state.set_markup_error(SharedString::new());
+        sync_eload_ui(ui, &c, &eload_models);
+        sync_eload_markup_inputs(ui, &c);
+    }
+
+    bind_app_actions(
+        ui,
+        AppContext {
+            pos_ctrl: pos_ctrl.clone(),
+            pos_models: pos_models.clone(),
+            inv_ctrl: inv_ctrl.clone(),
+            inv_models: inv_models.clone(),
+            eload_ctrl: eload_ctrl.clone(),
+            eload_models: eload_models.clone(),
+            resolve_row: resolve_row.clone(),
+        },
+    );
     bind_pos_actions(ui, &pos_ctrl, &pos_models, &resolve_row);
     bind_inventory_actions(ui, &inv_ctrl, &inv_models);
+    bind_eload_actions(ui, &eload_ctrl, &eload_models);
 }
 
-fn bind_app_actions(
-    ui: &MainWindow,
-    pos_ctrl: &Rc<RefCell<PosController>>,
-    pos_models: &Rc<PosModels>,
-    inv_ctrl: &Rc<RefCell<InventoryController>>,
-    inv_models: &Rc<InventoryModels>,
-    resolve_row: &Rc<Cell<Option<usize>>>,
-) {
+fn bind_app_actions(ui: &MainWindow, ctx: AppContext) {
     let actions = ui.global::<AppActions>();
     let ui_w = ui.as_weak();
-    let pos_ctrl = pos_ctrl.clone();
-    let pos_models = pos_models.clone();
-    let inv_ctrl = inv_ctrl.clone();
-    let inv_models = inv_models.clone();
-    let resolve_row = resolve_row.clone();
 
     actions.on_select_screen(move |screen| {
         let Some(ui) = ui_w.upgrade() else { return };
         ui.global::<AppState>().set_screen(screen);
 
-        resolve_row.set(None);
-        inv_ctrl.borrow_mut().cancel_discard_batch();
+        ctx.resolve_row.set(None);
+        ctx.inv_ctrl.borrow_mut().cancel_discard_batch();
+        ctx.eload_ctrl.borrow_mut().cancel_modal();
         ui.global::<PosState>().set_modal(PosModalKind::None);
         let inv_state = ui.global::<InventoryState>();
         inv_state.set_discard_batch_summary(SharedString::new());
         inv_state.set_modal(ModalKind::None);
+        let eload_state = ui.global::<ELoadState>();
+        eload_state.set_form_error(SharedString::new());
+        eload_state.set_markup_error(SharedString::new());
+        eload_state.set_modal(ELoadModalKind::None);
 
         match screen {
             AppScreen::Pos => {
-                let mut c = pos_ctrl.borrow_mut();
+                let mut c = ctx.pos_ctrl.borrow_mut();
                 match c.refresh() {
-                    Ok(()) => sync_pos_ui(&ui, &c, &pos_models),
+                    Ok(()) => sync_pos_ui(&ui, &c, &ctx.pos_models),
                     Err(err) => show_pos_error(&ui, &err.to_string()),
                 }
             }
             AppScreen::Inventory => {
-                let mut c = inv_ctrl.borrow_mut();
+                let mut c = ctx.inv_ctrl.borrow_mut();
                 match c.refresh() {
-                    Ok(()) => sync_inventory_ui(&ui, &c, &inv_models),
+                    Ok(()) => sync_inventory_ui(&ui, &c, &ctx.inv_models),
                     Err(err) => show_inventory_error(&ui, &err.to_string()),
                 }
             }
-            AppScreen::Eload => {}
+            AppScreen::Eload => {
+                let mut c = ctx.eload_ctrl.borrow_mut();
+                match c.refresh() {
+                    Ok(()) => {
+                        sync_eload_ui(&ui, &c, &ctx.eload_models);
+                        sync_eload_markup_inputs(&ui, &c);
+                    }
+                    Err(err) => show_eload_error(&ui, &err.to_string()),
+                }
+            }
         }
     });
 }
@@ -914,6 +968,252 @@ fn read_product_form(state: &InventoryState<'_>) -> ProductFormValues {
         size: state.get_form_size(),
         markup: state.get_form_markup(),
         price_override: state.get_form_price_override(),
+        status_index: state.get_form_status_index(),
+    }
+}
+
+fn bind_eload_actions(
+    ui: &MainWindow,
+    ctrl: &Rc<RefCell<ELoadController>>,
+    models: &Rc<ELoadModels>,
+) {
+    let actions = ui.global::<ELoadActions>();
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_search_edited(move |text| {
+            run_eload_query(&ui_w, &ctrl, &models, |c| c.set_query(text.to_string()));
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_brand_changed(move |idx| {
+            run_eload_query(&ui_w, &ctrl, &models, |c| c.set_brand_index(idx));
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_status_changed(move |idx| {
+            run_eload_query(&ui_w, &ctrl, &models, |c| c.set_status_index(idx));
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_clear_filters(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            if let Err(err) = c.clear_filters() {
+                show_eload_error(&ui, &err.to_string());
+                return;
+            }
+            let state = ui.global::<ELoadState>();
+            state.set_search_query(SharedString::new());
+            state.set_brand_index(c.brand_index());
+            state.set_status_index(c.status_index());
+            sync_eload_ui(&ui, &c, &models);
+        });
+    }
+
+    {
+        let (ui_w, ctrl) = (ui.as_weak(), ctrl.clone());
+        actions.on_open_create_promo(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let values = ctrl.borrow_mut().open_create_promo();
+            let state = ui.global::<ELoadState>();
+            write_promo_form(&state, &values);
+            state.set_form_error(SharedString::new());
+            state.set_modal(ELoadModalKind::CreatePromo);
+        });
+    }
+
+    {
+        let (ui_w, ctrl) = (ui.as_weak(), ctrl.clone());
+        actions.on_open_edit_promo(move |idx| {
+            let Ok(row) = usize::try_from(idx) else {
+                return;
+            };
+            let Some(ui) = ui_w.upgrade() else { return };
+            match ctrl.borrow_mut().open_edit_promo(row) {
+                Ok(values) => {
+                    let state = ui.global::<ELoadState>();
+                    write_promo_form(&state, &values);
+                    state.set_form_error(SharedString::new());
+                    state.set_modal(ELoadModalKind::EditPromo);
+                }
+                Err(err) => show_eload_error(&ui, &err),
+            }
+        });
+    }
+
+    {
+        let (ui_w, ctrl) = (ui.as_weak(), ctrl.clone());
+        actions.on_close_modal(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            ctrl.borrow_mut().cancel_modal();
+            let state = ui.global::<ELoadState>();
+            state.set_form_error(SharedString::new());
+            state.set_modal(ELoadModalKind::None);
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_submit_promo_form(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let state = ui.global::<ELoadState>();
+            let form = read_promo_form(&state);
+            let modal = state.get_modal();
+
+            let mut c = ctrl.borrow_mut();
+            let result = match modal {
+                ELoadModalKind::CreatePromo => {
+                    c.create_promo(&form).map(|p| format!("Added promo {}", p.code))
+                }
+                ELoadModalKind::EditPromo => c
+                    .update_editing_promo(&form)
+                    .map(|p| format!("Saved promo {}", p.code)),
+                _ => return,
+            };
+
+            match result {
+                Ok(msg) => {
+                    state.set_modal(ELoadModalKind::None);
+                    state.set_form_error(SharedString::new());
+                    show_eload_banner(&ui, BadgeTone::Good, msg);
+                    sync_eload_ui(&ui, &c, &models);
+                }
+                Err(err) => state.set_form_error(err.into()),
+            }
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_save_smart_markup(move || {
+            save_network_markup(
+                &ui_w,
+                &ctrl,
+                &models,
+                Network::Smart,
+                "Smart & TNT",
+                |s| s.get_smart_markup_input(),
+                |s, val| s.set_smart_markup_input(val),
+            );
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_save_globe_markup(move || {
+            save_network_markup(
+                &ui_w,
+                &ctrl,
+                &models,
+                Network::Globe,
+                "Globe & TM",
+                |s| s.get_globe_markup_input(),
+                |s, val| s.set_globe_markup_input(val),
+            );
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        actions.on_dismiss_banner(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            ui.global::<ELoadState>().set_banner_text(SharedString::new());
+        });
+    }
+}
+
+fn save_network_markup(
+    ui_w: &Weak<MainWindow>,
+    ctrl: &RefCell<ELoadController>,
+    models: &ELoadModels,
+    network: Network,
+    label: &str,
+    read_input: impl FnOnce(&ELoadState<'_>) -> SharedString,
+    write_input: impl FnOnce(&ELoadState<'_>, SharedString),
+) {
+    let Some(ui) = ui_w.upgrade() else { return };
+    let state = ui.global::<ELoadState>();
+    let raw = read_input(&state);
+    let mut c = ctrl.borrow_mut();
+
+    match c.set_network_markup(network, &raw) {
+        Ok(rate) => {
+            state.set_markup_error(SharedString::new());
+            write_input(&state, crate::format::format_markup_editable(rate));
+            show_eload_banner(&ui, BadgeTone::Good, slint::format!("Saved {label} markup ({rate})"));
+            sync_eload_ui(&ui, &c, models);
+        }
+        Err(msg) => state.set_markup_error(msg.into()),
+    }
+}
+
+fn run_eload_query(
+    ui_w: &Weak<MainWindow>,
+    ctrl: &RefCell<ELoadController>,
+    models: &ELoadModels,
+    op: impl FnOnce(&mut ELoadController) -> Result<(), DbError>,
+) {
+    let Some(ui) = ui_w.upgrade() else { return };
+    let mut c = ctrl.borrow_mut();
+    match op(&mut c) {
+        Ok(()) => sync_eload_ui(&ui, &c, models),
+        Err(err) => show_eload_error(&ui, &err.to_string()),
+    }
+}
+
+fn sync_eload_ui(ui: &MainWindow, ctrl: &ELoadController, models: &ELoadModels) {
+    let snap = ctrl.snapshot();
+    let count = i32::try_from(snap.promos.len()).unwrap_or(i32::MAX);
+    models.promos.set_vec(snap.promos);
+
+    let state = ui.global::<ELoadState>();
+    state.set_promo_count(count);
+    state.set_smart_markup_display(snap.smart_markup_display);
+    state.set_smart_sample_text(snap.smart_sample_text);
+    state.set_globe_markup_display(snap.globe_markup_display);
+    state.set_globe_sample_text(snap.globe_sample_text);
+}
+
+fn sync_eload_markup_inputs(ui: &MainWindow, ctrl: &ELoadController) {
+    let snap = ctrl.snapshot();
+    let state = ui.global::<ELoadState>();
+    state.set_smart_markup_input(snap.smart_markup_editable);
+    state.set_globe_markup_input(snap.globe_markup_editable);
+}
+
+fn show_eload_banner(ui: &MainWindow, tone: BadgeTone, text: impl Into<SharedString>) {
+    let state = ui.global::<ELoadState>();
+    state.set_banner_tone(tone);
+    state.set_banner_text(text.into());
+}
+
+fn show_eload_error(ui: &MainWindow, message: &str) {
+    show_eload_banner(ui, BadgeTone::Danger, message);
+}
+
+fn write_promo_form(state: &ELoadState<'_>, values: &PromoFormValues) {
+    state.set_form_brand_index(values.brand_index);
+    state.set_form_code(values.code.clone());
+    state.set_form_description(values.description.clone());
+    state.set_form_load_amount(values.load_amount.clone());
+    state.set_form_price(values.price.clone());
+    state.set_form_status_index(values.status_index);
+}
+
+fn read_promo_form(state: &ELoadState<'_>) -> PromoFormValues {
+    PromoFormValues {
+        brand_index: state.get_form_brand_index(),
+        code: state.get_form_code(),
+        description: state.get_form_description(),
+        load_amount: state.get_form_load_amount(),
+        price: state.get_form_price(),
         status_index: state.get_form_status_index(),
     }
 }
