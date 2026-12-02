@@ -15,12 +15,20 @@ import {
     PosState,
     PosActions,
 } from "pos_globals.slint";
+import {
+    ELoadModalKind,
+    ELoadPromoRow,
+    ELoadState,
+    ELoadActions,
+} from "eload_globals.slint";
 import { ProductListPane } from "product_list.slint";
 import { ProductInspectorPane } from "inspector.slint";
 import { ProductModal, ReceiveBatchModal, DiscardBatchModal } from "modals.slint";
 import { PosCatalogPane } from "pos_catalog.slint";
 import { PosCartPane } from "pos_cart.slint";
 import { AddLoadModal, ResolveLoadModal, HeldSalesModal } from "pos_modals.slint";
+import { ELoadPromoPane, ELoadMarkupPane } from "eload_catalog.slint";
+import { PromoModal } from "eload_modals.slint";
 
 export {
     BadgeTone,
@@ -41,10 +49,16 @@ export {
     AppActions,
     PosState,
     PosActions,
+    ELoadModalKind,
+    ELoadPromoRow,
+    ELoadState,
+    ELoadActions,
 }
 
 export component MainWindow inherits Window {
-    title: AppState.screen == AppScreen.pos ? "Pharmacia Pantukan — POS" : "Pharmacia Pantukan — Inventory";
+    title: AppState.screen == AppScreen.pos ? "Pharmacia Pantukan — POS"
+        : AppState.screen == AppScreen.eload ? "Pharmacia Pantukan — E-Load"
+        : "Pharmacia Pantukan — Inventory";
     min-width: 960px;
     min-height: 620px;
     preferred-width: 1180px;
@@ -53,9 +67,11 @@ export component MainWindow inherits Window {
 
     private property <string> active-banner-text: AppState.screen == AppScreen.pos
         ? PosState.banner-text
+        : AppState.screen == AppScreen.eload ? ELoadState.banner-text
         : InventoryState.banner-text;
     private property <BadgeTone> active-banner-tone: AppState.screen == AppScreen.pos
         ? PosState.banner-tone
+        : AppState.screen == AppScreen.eload ? ELoadState.banner-tone
         : InventoryState.banner-tone;
 
     VerticalLayout {
@@ -110,6 +126,15 @@ export component MainWindow inherits Window {
                                 AppActions.select-screen(AppScreen.inventory);
                             }
                         }
+
+                        eload-tab := NavTab {
+                            label: "E-Load";
+                            active: AppState.screen == AppScreen.eload;
+                            clicked => {
+                                AppState.screen = AppScreen.eload;
+                                AppActions.select-screen(AppScreen.eload);
+                            }
+                        }
                     }
                 }
 
@@ -143,6 +168,15 @@ export component MainWindow inherits Window {
                     new-product-btn := PrimaryButton {
                         text: "+ New Product";
                         clicked => { InventoryActions.open-create-product(); }
+                    }
+                }
+
+                if AppState.screen == AppScreen.eload : VerticalLayout {
+                    alignment: center;
+
+                    new-promo-btn := PrimaryButton {
+                        text: "+ New Promo";
+                        clicked => { ELoadActions.open-create-promo(); }
                     }
                 }
             }
@@ -181,6 +215,19 @@ export component MainWindow inherits Window {
             ProductInspectorPane { }
         }
 
+        if AppState.screen == AppScreen.eload : HorizontalLayout {
+            vertical-stretch: 1;
+
+            ELoadPromoPane { horizontal-stretch: 1; }
+
+            Rectangle {
+                width: 1px;
+                background: Theme.border;
+            }
+
+            ELoadMarkupPane { }
+        }
+
         // Status bar
         Rectangle {
             height: 36px;
@@ -200,6 +247,8 @@ export component MainWindow inherits Window {
                 Text {
                     text: AppState.screen == AppScreen.pos
                         ? "\{PosState.product-count} active products · \{PosState.held-count} held"
+                        : AppState.screen == AppScreen.eload
+                        ? "\{ELoadState.promo-count} promos shown · Smart/TNT \{ELoadState.smart-markup-display} · Globe/TM \{ELoadState.globe-markup-display}"
                         : "\{InventoryState.product-count} products shown";
                     font-size: 0.8125rem;
                     color: Theme.ink-2;
@@ -228,6 +277,8 @@ export component MainWindow inherits Window {
                             clicked => {
                                 if (AppState.screen == AppScreen.pos) {
                                     PosActions.dismiss-banner();
+                                } else if (AppState.screen == AppScreen.eload) {
+                                    ELoadActions.dismiss-banner();
                                 } else {
                                     InventoryActions.dismiss-banner();
                                 }
@@ -275,6 +326,13 @@ export component MainWindow inherits Window {
     }
 
     if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.held-sales : HeldSalesModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.eload && (ELoadState.modal == ELoadModalKind.create-promo || ELoadState.modal == ELoadModalKind.edit-promo) : PromoModal {
         x: 0;
         y: 0;
         width: root.width;

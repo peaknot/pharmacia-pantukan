@@ -129,6 +129,7 @@ fn bind_app_actions(
                     Err(err) => show_inventory_error(&ui, &err.to_string()),
                 }
             }
+            AppScreen::Eload => {}
         }
     });
 }

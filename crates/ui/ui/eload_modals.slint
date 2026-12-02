@@ -1,0 +1,91 @@
+import { LineEdit, ComboBox, Button } from "std-widgets.slint";
+import { PrimaryButton, FormRow, ErrorBox, ModalFrame } from "components.slint";
+import { ELoadState, ELoadActions, ELoadModalKind } from "eload_globals.slint";
+
+export component PromoModal inherits ModalFrame {
+    title: ELoadState.modal == ELoadModalKind.edit-promo ? "Edit Promo" : "New Promo";
+    escape => { ELoadActions.close-modal(); }
+
+    VerticalLayout {
+        spacing: 12px;
+
+        FormRow {
+            label: "Brand";
+
+            promo-brand-combo := ComboBox {
+                horizontal-stretch: 1;
+                model: ["Smart", "TNT", "Globe", "TM"];
+                current-index <=> ELoadState.form-brand-index;
+            }
+        }
+
+        FormRow {
+            label: "Promo code";
+
+            promo-code-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "e.g. GIGA50 or GO50";
+                text <=> ELoadState.form-code;
+            }
+        }
+
+        FormRow {
+            label: "Description";
+
+            promo-desc-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Optional, e.g. 5GB all-access, 3 days";
+                text <=> ELoadState.form-description;
+            }
+        }
+
+        FormRow {
+            label: "Load amount (₱)";
+
+            promo-load-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Wallet cost, e.g. 50.00";
+                text <=> ELoadState.form-load-amount;
+            }
+        }
+
+        FormRow {
+            label: "Selling price (₱)";
+
+            promo-price-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Customer price, e.g. 53.00";
+                text <=> ELoadState.form-price;
+            }
+        }
+
+        FormRow {
+            label: "Status";
+
+            promo-status-combo := ComboBox {
+                horizontal-stretch: 1;
+                model: ["Active", "Inactive"];
+                current-index <=> ELoadState.form-status-index;
+            }
+        }
+
+        if ELoadState.form-error != "" : ErrorBox {
+            text: ELoadState.form-error;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            Button {
+                text: "Cancel";
+                clicked => { ELoadActions.close-modal(); }
+            }
+
+            save-promo-btn := PrimaryButton {
+                text: ELoadState.modal == ELoadModalKind.edit-promo ? "Save changes" : "Add promo";
+                clicked => { ELoadActions.submit-promo-form(); }
+            }
+        }
+    }
+}

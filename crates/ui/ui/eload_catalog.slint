@@ -1,0 +1,360 @@
+import { LineEdit, ComboBox, ListView, Button } from "std-widgets.slint";
+import { Theme, BadgeTone } from "theme.slint";
+import { StatusPill, FilterChip, PrimaryButton, ErrorBox } from "components.slint";
+import { ELoadState, ELoadActions, ELoadPromoRow } from "eload_globals.slint";
+
+component ELoadPromoRowItem inherits Rectangle {
+    in property <int> index;
+    in property <ELoadPromoRow> data;
+    callback edit-clicked();
+
+    height: 60px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: 150ms; }
+
+    touch := TouchArea { }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.data.code;
+                font-size: 0.9375rem;
+                font-weight: 600;
+                color: root.data.inactive ? Theme.ink-2 : Theme.ink;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.data.description != "" ? root.data.description : "No description";
+                font-size: 0.8125rem;
+                color: Theme.ink-2;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            width: 60px;
+            text: root.data.brand-label;
+            font-size: 0.8125rem;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+        }
+
+        Text {
+            width: 72px;
+            text: root.data.load-amount;
+            font-size: 0.9375rem;
+            color: Theme.ink-2;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        Text {
+            width: 72px;
+            text: root.data.price;
+            font-size: 0.9375rem;
+            font-weight: 600;
+            color: root.data.inactive ? Theme.ink-2 : Theme.ink;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        HorizontalLayout {
+            width: 80px;
+            alignment: end;
+
+            VerticalLayout {
+                alignment: center;
+
+                StatusPill {
+                    text: root.data.status-text;
+                    tone: root.data.status-tone;
+                }
+            }
+        }
+
+        VerticalLayout {
+            width: 64px;
+            alignment: center;
+
+            edit-btn := Button {
+                text: "Edit";
+                clicked => { root.edit-clicked(); }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+component HeaderCell inherits Text {
+    font-size: 0.6875rem;
+    font-weight: 700;
+    color: Theme.ink-2;
+    vertical-alignment: center;
+}
+
+export component ELoadPromoPane inherits Rectangle {
+    background: Theme.surface;
+
+    VerticalLayout {
+        // Toolbar
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                eload-search-input := LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "Search promo code or description...";
+                    text <=> ELoadState.search-query;
+                    edited(value) => { ELoadActions.search-edited(value); }
+                }
+
+                eload-status-combo := ComboBox {
+                    width: 140px;
+                    model: ["Active", "Inactive", "All statuses"];
+                    current-index <=> ELoadState.status-index;
+                    selected(value) => { ELoadActions.status-changed(self.current-index); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                for name[i] in ["All", "Smart", "TNT", "Globe", "TM"] : FilterChip {
+                    label: name;
+                    active: ELoadState.brand-index == i;
+                    clicked => {
+                        ELoadState.brand-index = i;
+                        ELoadActions.brand-changed(i);
+                    }
+                }
+            }
+        }
+
+        // Column header
+        Rectangle {
+            height: 32px;
+            background: Theme.surface-alt;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+
+                HeaderCell { horizontal-stretch: 1; text: "PROMO"; }
+                HeaderCell { width: 60px; text: "BRAND"; }
+                HeaderCell { width: 72px; text: "LOAD"; horizontal-alignment: right; }
+                HeaderCell { width: 72px; text: "PRICE"; horizontal-alignment: right; }
+                HeaderCell { width: 80px; text: "STATUS"; horizontal-alignment: right; }
+                HeaderCell { width: 64px; text: "ACTION"; horizontal-alignment: right; }
+            }
+        }
+
+        // Promo list or empty state
+        if ELoadState.promos.length > 0 : ListView {
+            vertical-stretch: 1;
+
+            for item[index] in ELoadState.promos : ELoadPromoRowItem {
+                index: index;
+                data: item;
+                edit-clicked => { ELoadActions.open-edit-promo(index); }
+            }
+        }
+
+        if ELoadState.promos.length == 0 : Rectangle {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+
+                Text {
+                    text: "No matching promos";
+                    font-size: 1rem;
+                    font-weight: 600;
+                    color: Theme.ink;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "Try another search, clear filters, or add a new promo.";
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+
+                    Button {
+                        text: "Clear filters";
+                        clicked => { ELoadActions.clear-filters(); }
+                    }
+
+                    PrimaryButton {
+                        text: "+ New Promo";
+                        clicked => { ELoadActions.open-create-promo(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ELoadMarkupPane inherits Rectangle {
+    background: Theme.surface;
+    preferred-width: 350px;
+    min-width: 310px;
+    horizontal-stretch: 0;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 16px;
+
+        VerticalLayout {
+            spacing: 4px;
+
+            Text {
+                text: "Regular Load Markup";
+                font-size: 1.0625rem;
+                font-weight: 700;
+                color: Theme.ink;
+            }
+
+            Text {
+                text: "Added to regular load amount by network, then rounded up to a whole peso.";
+                font-size: 0.8125rem;
+                color: Theme.ink-2;
+                wrap: word-wrap;
+            }
+        }
+
+        // Smart & TNT card
+        Rectangle {
+            background: Theme.surface-alt;
+            border-radius: Theme.radius;
+            height: smart-layout.preferred-height;
+
+            smart-layout := VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Smart & TNT";
+                        font-size: 0.9375rem;
+                        font-weight: 700;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                    }
+
+                    StatusPill {
+                        text: ELoadState.smart-markup-display;
+                        tone: BadgeTone.good;
+                    }
+                }
+
+                Text {
+                    text: ELoadState.smart-sample-text;
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    smart-markup-input := LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "0 to 100%";
+                        text <=> ELoadState.smart-markup-input;
+                    }
+
+                    save-smart-markup-btn := PrimaryButton {
+                        text: "Save";
+                        clicked => { ELoadActions.save-smart-markup(); }
+                    }
+                }
+            }
+        }
+
+        // Globe & TM card
+        Rectangle {
+            background: Theme.surface-alt;
+            border-radius: Theme.radius;
+            height: globe-layout.preferred-height;
+
+            globe-layout := VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Globe & TM";
+                        font-size: 0.9375rem;
+                        font-weight: 700;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                    }
+
+                    StatusPill {
+                        text: ELoadState.globe-markup-display;
+                        tone: BadgeTone.good;
+                    }
+                }
+
+                Text {
+                    text: ELoadState.globe-sample-text;
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    globe-markup-input := LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "0 to 100%";
+                        text <=> ELoadState.globe-markup-input;
+                    }
+
+                    save-globe-markup-btn := PrimaryButton {
+                        text: "Save";
+                        clicked => { ELoadActions.save-globe-markup(); }
+                    }
+                }
+            }
+        }
+
+        if ELoadState.markup-error != "" : ErrorBox {
+            text: ELoadState.markup-error;
+        }
+
+        Rectangle { vertical-stretch: 1; }
+    }
+}
