@@ -2,6 +2,7 @@ pub mod decimal;
 pub mod eload;
 pub mod money;
 pub mod product;
+pub mod refund;
 pub mod sale;
 pub mod stock;
 
@@ -14,6 +15,7 @@ pub use product::{
     Category, CategoryKind, Drug, ExpiryFilter, NewProduct, Product, ProductFilter, ProductId,
     ProductSortBy, ProductStatus, ProductWithStock, SellableProduct, SortDir,
 };
+pub use refund::{GoodsBatchRecord, NewRefund, NewRefundLine, Refund, RefundId, RefundLine};
 pub use sale::{
     ELoadLine, ELoadLineId, GoodsLine, LoadKind, LoadOutcome, LoadStatus, NewELoadLine, Sale,
     SaleFilter, SaleId, SaleStatus, SaleStatusKind, SaleSummary,
