@@ -89,7 +89,7 @@ fn seed_catalog(conn: &Connection) -> CatalogIds {
         None,
         &Category::Medicine(Drug {
             brand_name: Some("Biogesic".into()),
-            strength: Some("500 mg tab".into()),
+            strength: "500 mg tab".into(),
         }),
         ProductStatus::Active,
     );
@@ -119,7 +119,7 @@ fn seed_catalog(conn: &Connection) -> CatalogIds {
         None,
         &Category::Medicine(Drug {
             brand_name: Some("Amoxil".into()),
-            strength: Some("250 mg cap".into()),
+            strength: "250 mg cap".into(),
         }),
         ProductStatus::Active,
     );
@@ -213,7 +213,7 @@ fn get_product_returns_medicine_non_medicine_and_none() {
                 price_override: None,
                 category: Category::Medicine(Drug {
                     brand_name: Some("Biogesic".into()),
-                    strength: Some("500 mg tab".into()),
+                    strength: "500 mg tab".into(),
                 }),
                 status: ProductStatus::Active,
             },
@@ -259,7 +259,7 @@ fn get_product_returns_medicine_non_medicine_and_none() {
 }
 
 #[test]
-fn unbranded_medicine_loads_without_brand_or_strength() {
+fn unbranded_medicine_loads_without_brand() {
     let conn = open_in_memory().unwrap();
     let today = today_ref();
     let pid = insert_product(
@@ -270,7 +270,7 @@ fn unbranded_medicine_loads_without_brand_or_strength() {
         None,
         &Category::Medicine(Drug {
             brand_name: None,
-            strength: None,
+            strength: "200 mg tab".into(),
         }),
         ProductStatus::Active,
     );
@@ -284,7 +284,7 @@ fn unbranded_medicine_loads_without_brand_or_strength() {
             price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: None,
-                strength: None,
+                strength: "200 mg tab".into(),
             }),
             status: ProductStatus::Active,
         },
@@ -1000,7 +1000,7 @@ fn expiry_filters_ignore_sold_out_batches() {
         None,
         &Category::Medicine(Drug {
             brand_name: None,
-            strength: Some("10 mg".into()),
+            strength: "10 mg".into(),
         }),
         ProductStatus::Active,
     );
@@ -1260,7 +1260,7 @@ fn sorting_breaks_same_generic_ties_by_brand_name() {
         Some(cents("8.00")),
         &Category::Medicine(Drug {
             brand_name: Some("Tempra".into()),
-            strength: Some("250 mg/5 mL".into()),
+            strength: "250 mg/5 mL".into(),
         }),
         ProductStatus::Active,
     );
@@ -1272,7 +1272,7 @@ fn sorting_breaks_same_generic_ties_by_brand_name() {
         Some(cents("8.00")),
         &Category::Medicine(Drug {
             brand_name: Some("biogesic".into()),
-            strength: Some("500 mg tab".into()),
+            strength: "500 mg tab".into(),
         }),
         ProductStatus::Active,
     );
@@ -1284,7 +1284,7 @@ fn sorting_breaks_same_generic_ties_by_brand_name() {
         Some(cents("8.00")),
         &Category::Medicine(Drug {
             brand_name: None,
-            strength: Some("500 mg tab".into()),
+            strength: "500 mg tab".into(),
         }),
         ProductStatus::Active,
     );
@@ -1354,7 +1354,7 @@ fn search_distinguishes_same_generic_brands_and_strengths() {
         None,
         &Category::Medicine(Drug {
             brand_name: Some("Tempra".into()),
-            strength: Some("250 mg/5 mL".into()),
+            strength: "250 mg/5 mL".into(),
         }),
         ProductStatus::Active,
     );
@@ -1366,7 +1366,7 @@ fn search_distinguishes_same_generic_brands_and_strengths() {
         None,
         &Category::Medicine(Drug {
             brand_name: Some("Biogesic".into()),
-            strength: Some("500 mg tab".into()),
+            strength: "500 mg tab".into(),
         }),
         ProductStatus::Active,
     );
@@ -1378,7 +1378,7 @@ fn search_distinguishes_same_generic_brands_and_strengths() {
         None,
         &Category::Medicine(Drug {
             brand_name: None,
-            strength: Some("500 mg tab".into()),
+            strength: "500 mg tab".into(),
         }),
         ProductStatus::Active,
     );
@@ -1482,7 +1482,7 @@ fn advancing_today_past_expensive_batch_expiry_updates_derived_cost_and_price() 
         None,
         &Category::Medicine(Drug {
             brand_name: Some("Biogesic".into()),
-            strength: Some("500 mg".into()),
+            strength: "500 mg".into(),
         }),
         ProductStatus::Active,
     );
@@ -1518,7 +1518,7 @@ fn list_sellable_products_excludes_expired_and_inactive_and_derives_pricing() {
         Some(cents("11.50")),
         &Category::Medicine(Drug {
             brand_name: Some("Alnix".into()),
-            strength: Some("10 mg".into()),
+            strength: "10 mg".into(),
         }),
         ProductStatus::Active,
     );

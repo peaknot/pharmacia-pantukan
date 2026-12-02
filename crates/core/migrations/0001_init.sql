@@ -10,7 +10,8 @@ CREATE TABLE product (
     markup_bp            INTEGER NOT NULL CHECK (markup_bp BETWEEN 0 AND 100000),
     price_override_cents INTEGER CHECK (price_override_cents IS NULL OR price_override_cents >= 0),
     status               TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive')),
-    CHECK (category = 'medicine' OR (brand_name IS NULL AND strength IS NULL))
+    CHECK (category = 'medicine' OR brand_name IS NULL),
+    CHECK ((category = 'medicine') = (strength IS NOT NULL))
 ) STRICT;
 CREATE INDEX product_name ON product(name);
 

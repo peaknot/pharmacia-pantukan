@@ -19,9 +19,10 @@ fn insert_product(
     markup_bp: i64,
     price_override_cents: Option<i64>,
 ) -> i64 {
+    let strength = (category == CategoryKind::Medicine).then_some("500 mg");
     conn.execute(
-        "INSERT INTO product (name, category, markup_bp, price_override_cents) VALUES (?1, ?2, ?3, ?4)",
-        params![name, category, markup_bp, price_override_cents],
+        "INSERT INTO product (name, category, strength, markup_bp, price_override_cents) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![name, category, strength, markup_bp, price_override_cents],
     )
     .unwrap();
     conn.last_insert_rowid()
@@ -280,11 +281,11 @@ fn conversions_round_trip() {
     for category in [
         Category::Medicine(Drug {
             brand_name: Some("Biogesic".into()),
-            strength: Some("500 mg".into()),
+            strength: "500 mg".into(),
         }),
         Category::Medicine(Drug {
             brand_name: None,
-            strength: None,
+            strength: "200 mg".into(),
         }),
         Category::Cosmetics,
         Category::Food,
@@ -313,8 +314,18 @@ fn conversions_round_trip() {
         )
         .is_err()
     );
-    assert!(category_from_sql(CategoryKind::Medicine, Some("   ".into()), None).is_err());
+    assert!(category_from_sql(CategoryKind::Medicine, None, None).is_err());
+    assert!(category_from_sql(CategoryKind::Medicine, Some("Biogesic".into()), None).is_err());
+    assert!(
+        category_from_sql(
+            CategoryKind::Medicine,
+            Some("   ".into()),
+            Some("500 mg".into())
+        )
+        .is_err()
+    );
     assert!(category_from_sql(CategoryKind::Medicine, None, Some("".into())).is_err());
+    assert!(category_from_sql(CategoryKind::Medicine, None, Some("   ".into())).is_err());
 }
 
 #[test]
@@ -357,19 +368,31 @@ fn goods_checks() {
         .is_ok()
     );
 
-    // Unbranded medicine (brand_name = NULL, strength = NULL) is allowed
+    // Unbranded medicine with required strength (brand_name = NULL, strength = '500 mg') is allowed
     assert!(
         conn.execute(
-            "INSERT INTO product (name, category, markup_bp) VALUES ('Paracetamol', 'medicine', 3500)",
+            "INSERT INTO product (name, category, strength, markup_bp) VALUES ('Paracetamol', 'medicine', '500 mg', 3500)",
             [],
         )
         .is_ok()
     );
 
+    // Medicine without strength (strength = NULL) -> rejected for both unbranded and branded
+    for brand in [None, Some("Biogesic")] {
+        assert!(
+            conn.execute(
+                "INSERT INTO product (name, category, brand_name, markup_bp)
+                 VALUES ('Paracetamol', 'medicine', ?1, 3500)",
+                params![brand],
+            )
+            .is_err()
+        );
+    }
+
     // Blank or whitespace-only brand_name or strength -> rejected
     for (brand, strength) in [
-        (Some(""), None),
-        (Some("   "), None),
+        (Some(""), Some("500 mg")),
+        (Some("   "), Some("500 mg")),
         (None, Some("")),
         (None, Some("   ")),
     ] {
@@ -401,7 +424,7 @@ fn goods_checks() {
         .is_err()
     );
 
-    // Updating a branded medicine to a non-medicine category without clearing brand_name -> rejected
+    // Updating a branded or unbranded medicine to a non-medicine category without clearing brand_name/strength -> rejected
     conn.execute(
         "INSERT INTO product (name, category, brand_name, strength, markup_bp)
          VALUES ('Paracetamol', 'medicine', 'Biogesic', '500 mg', 3500)",
@@ -413,6 +436,21 @@ fn goods_checks() {
         conn.execute(
             "UPDATE product SET category = 'food' WHERE id = ?1",
             params![branded_pid],
+        )
+        .is_err()
+    );
+
+    conn.execute(
+        "INSERT INTO product (name, category, strength, markup_bp)
+         VALUES ('Ibuprofen', 'medicine', '200 mg', 3500)",
+        [],
+    )
+    .unwrap();
+    let unbranded_pid = conn.last_insert_rowid();
+    assert!(
+        conn.execute(
+            "UPDATE product SET category = 'food' WHERE id = ?1",
+            params![unbranded_pid],
         )
         .is_err()
     );

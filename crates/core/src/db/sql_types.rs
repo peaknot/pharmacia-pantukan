@@ -295,7 +295,7 @@ pub fn category_to_sql(category: &Category) -> (CategoryKind, Option<&str>, Opti
         Category::Medicine(drug) => (
             CategoryKind::Medicine,
             drug.brand_name.as_deref(),
-            drug.strength.as_deref(),
+            Some(drug.strength.as_str()),
         ),
         Category::Cosmetics => (CategoryKind::Cosmetics, None, None),
         Category::Food => (CategoryKind::Food, None, None),
@@ -310,9 +310,8 @@ pub fn category_from_sql(
     strength: Option<String>,
 ) -> Result<Category, FromSqlError> {
     match (kind, brand_name, strength) {
-        // TODO: strength shouldn't be optional
-        (CategoryKind::Medicine, brand_name, strength) => {
-            validate_medicine(brand_name.as_deref(), strength.as_deref())?;
+        (CategoryKind::Medicine, brand_name, Some(strength)) => {
+            validate_medicine(brand_name.as_deref(), &strength)?;
 
             Ok(Category::Medicine(Drug {
                 brand_name,
@@ -332,14 +331,14 @@ pub fn category_from_sql(
         )),
     }
 }
-fn validate_medicine(brand_name: Option<&str>, strength: Option<&str>) -> Result<(), FromSqlError> {
+fn validate_medicine(brand_name: Option<&str>, strength: &str) -> Result<(), FromSqlError> {
     if brand_name.is_some_and(|s| s.trim().is_empty()) {
         return Err(FromSqlError::Other(
             "medicine brand_name cannot be blank".into(),
         ));
     }
 
-    if strength.is_some_and(|s| s.trim().is_empty()) {
+    if strength.trim().is_empty() {
         return Err(FromSqlError::Other(
             "medicine strength cannot be blank".into(),
         ));

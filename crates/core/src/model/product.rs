@@ -21,7 +21,7 @@ pub enum ProductStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drug {
     pub brand_name: Option<String>,
-    pub strength: Option<String>,
+    pub strength: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -63,7 +63,7 @@ fn validate_category(category: Category) -> Result<Category, ProductError> {
     match category {
         Category::Medicine(drug) => Ok(Category::Medicine(Drug {
             brand_name: trim_optional(drug.brand_name, ProductError::BlankBrandName)?,
-            strength: trim_optional(drug.strength, ProductError::BlankStrength)?,
+            strength: trim_required(drug.strength, ProductError::BlankStrength)?,
         })),
         other => Ok(other),
     }
@@ -84,10 +84,10 @@ mod tests {
     use super::*;
     use crate::model::{Drug, MarkupRate, PriceCents, ProductId, ProductStatus};
 
-    fn medicine(brand: Option<&str>, strength: Option<&str>) -> Category {
+    fn medicine(brand: Option<&str>, strength: &str) -> Category {
         Category::Medicine(Drug {
             brand_name: brand.map(Into::into),
-            strength: strength.map(Into::into),
+            strength: strength.into(),
         })
     }
 
@@ -107,13 +107,13 @@ mod tests {
         let got = validate_new_product(new_product(
             "  Paracetamol ",
             Some(" 10s  "),
-            medicine(Some(" Biogesic "), Some("\t500 mg ")),
+            medicine(Some(" Biogesic "), "\t500 mg "),
         ))
         .unwrap();
 
         assert_eq!(got.name, "Paracetamol");
         assert_eq!(got.size.as_deref(), Some("10s"));
-        assert_eq!(got.category, medicine(Some("Biogesic"), Some("500 mg")));
+        assert_eq!(got.category, medicine(Some("Biogesic"), "500 mg"));
         assert_eq!(got.markup, MarkupRate::try_from("30").unwrap());
         assert_eq!(got.price_override, Some(PriceCents::from_cents(300)));
 
@@ -126,7 +126,7 @@ mod tests {
     fn validate_new_product_allows_unbranded_medicine_and_no_size() {
         let input = NewProduct {
             price_override: None,
-            ..new_product("Ibuprofen", None, medicine(None, None))
+            ..new_product("Ibuprofen", None, medicine(None, "200 mg"))
         };
         assert_eq!(validate_new_product(input.clone()), Ok(input));
     }
@@ -143,11 +143,11 @@ mod tests {
                 Err(ProductError::BlankSize)
             );
             assert_eq!(
-                validate_new_product(new_product("X", None, medicine(Some(blank), None))),
+                validate_new_product(new_product("X", None, medicine(Some(blank), "500 mg"))),
                 Err(ProductError::BlankBrandName)
             );
             assert_eq!(
-                validate_new_product(new_product("X", None, medicine(None, Some(blank)))),
+                validate_new_product(new_product("X", None, medicine(None, blank))),
                 Err(ProductError::BlankStrength)
             );
         }
@@ -187,21 +187,23 @@ mod tests {
         };
         assert_eq!(validate_product(blank_name), Err(ProductError::BlankName));
 
-        let blank_strength = Product {
-            category: medicine(None, Some(" ")),
-            ..product
-        };
-        assert_eq!(
-            validate_product(blank_strength),
-            Err(ProductError::BlankStrength)
-        );
+        for blank in [" ", ""] {
+            let blank_strength = Product {
+                category: medicine(None, blank),
+                ..product.clone()
+            };
+            assert_eq!(
+                validate_product(blank_strength),
+                Err(ProductError::BlankStrength)
+            );
+        }
     }
 
     #[test]
     fn category_kind_maps_all_variants() {
         let drug = Drug {
             brand_name: Some("Biogesic".into()),
-            strength: Some("500 mg".into()),
+            strength: "500 mg".into(),
         };
         assert_eq!(
             category_kind(&Category::Medicine(drug)),

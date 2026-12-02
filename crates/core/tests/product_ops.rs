@@ -47,7 +47,7 @@ fn create_and_get_medicine_and_retail_products_trims_and_starts_with_zero_stock(
             price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some(" Biogesic ".into()),
-                strength: Some("\t500 mg ".into()),
+                strength: "\t500 mg ".into(),
             }),
             status: ProductStatus::Active,
         },
@@ -60,7 +60,7 @@ fn create_and_get_medicine_and_retail_products_trims_and_starts_with_zero_stock(
         med.category,
         Category::Medicine(Drug {
             brand_name: Some("Biogesic".into()),
-            strength: Some("500 mg".into()),
+            strength: "500 mg".into(),
         })
     );
     assert_eq!(
@@ -84,7 +84,7 @@ fn create_and_get_medicine_and_retail_products_trims_and_starts_with_zero_stock(
             price_override: Some(cents("4.50")), // manual override works even with 0 stock
             category: Category::Medicine(Drug {
                 brand_name: None,
-                strength: None,
+                strength: "200 mg tab".into(),
             }),
             status: ProductStatus::Active,
         },
@@ -117,7 +117,7 @@ fn update_product_modifies_fields_status_and_switches_categories_both_ways() {
             price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("Ceelin".into()),
-                strength: Some("100 mg/5 ml".into()),
+                strength: "100 mg/5 ml".into(),
             }),
             status: ProductStatus::Active,
         },
@@ -167,7 +167,7 @@ fn update_product_modifies_fields_status_and_switches_categories_both_ways() {
             price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("Poten-Cee".into()),
-                strength: Some("500 mg".into()),
+                strength: "500 mg".into(),
             }),
             status: ProductStatus::Active,
         },
@@ -201,7 +201,7 @@ fn receive_stock_batch_updates_product_stock_and_orders_batches_fefo_then_deplet
             price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("Amoxil".into()),
-                strength: Some("500 mg".into()),
+                strength: "500 mg".into(),
             }),
             status: ProductStatus::Active,
         },
@@ -410,7 +410,7 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
             price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("".into()),
-                strength: None,
+                strength: "500 mg".into(),
             }),
             status: ProductStatus::Active,
         },
@@ -418,22 +418,24 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
     .unwrap_err();
     assert!(matches!(blank_brand, ProductOpError::Product(ProductError::BlankBrandName)));
 
-    let blank_strength = create_product(
-        &mut conn,
-        NewProduct {
-            name: "Paracetamol".into(),
-            size: None,
-            markup: pct("30"),
-            price_override: None,
-            category: Category::Medicine(Drug {
-                brand_name: None,
-                strength: Some("\t".into()),
-            }),
-            status: ProductStatus::Active,
-        },
-    )
-    .unwrap_err();
-    assert!(matches!(blank_strength, ProductOpError::Product(ProductError::BlankStrength)));
+    for blank in ["", "\t"] {
+        let blank_strength = create_product(
+            &mut conn,
+            NewProduct {
+                name: "Paracetamol".into(),
+                size: None,
+                markup: pct("30"),
+                price_override: None,
+                category: Category::Medicine(Drug {
+                    brand_name: None,
+                    strength: blank.into(),
+                }),
+                status: ProductStatus::Active,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(blank_strength, ProductOpError::Product(ProductError::BlankStrength)));
+    }
 
     let missing_id = ProductId(9999);
     let missing_update = update_product(
@@ -578,7 +580,7 @@ fn discard_expired_batch_zeroes_stock_preserves_history_and_validates_errors() {
             price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("Amoxil".into()),
-                strength: Some("250 mg cap".into()),
+                strength: "250 mg cap".into(),
             }),
             status: ProductStatus::Active,
         },
