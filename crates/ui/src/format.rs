@@ -1,13 +1,19 @@
 use chrono::{Days, NaiveDate};
 use pharmacia_core::decimal::DecimalParseErr;
+use pharmacia_core::logic::eload::{
+    ELoadError, regular_load_price, validate_markup, validate_new_promo,
+};
 use pharmacia_core::logic::product::validate_new_product;
 use pharmacia_core::model::{
-    BatchId, Category, CategoryKind, Drug, LoadBrand, MarkupRate, NewProduct, PhoneNumber,
-    PriceCents, Product, ProductStatus, ProductWithStock, SellableProduct, StockBatch,
+    BatchId, Category, CategoryKind, Drug, LoadBrand, MarkupRate, NewProduct, NewPromo,
+    PhoneNumber, PriceCents, Product, ProductStatus, ProductWithStock, Promo, SellableProduct,
+    StockBatch,
 };
 use slint::SharedString;
 
-use crate::{BadgeTone, BatchRow, PosProductRow, ProductRow, SelectedProductDetail};
+use crate::{
+    BadgeTone, BatchRow, ELoadPromoRow, PosProductRow, ProductRow, SelectedProductDetail,
+};
 
 pub const EXPIRING_SOON_DAYS: u64 = 30;
 
@@ -244,6 +250,25 @@ pub fn to_pos_product_row(item: &SellableProduct, today: NaiveDate) -> PosProduc
     }
 }
 
+pub fn load_brand_index(brand: LoadBrand) -> i32 {
+    match brand {
+        LoadBrand::Smart => 0,
+        LoadBrand::Tnt => 1,
+        LoadBrand::Globe => 2,
+        LoadBrand::Tm => 3,
+    }
+}
+
+pub fn filter_load_brand_from_index(index: i32) -> Option<LoadBrand> {
+    match index {
+        1 => Some(LoadBrand::Smart),
+        2 => Some(LoadBrand::Tnt),
+        3 => Some(LoadBrand::Globe),
+        4 => Some(LoadBrand::Tm),
+        _ => None,
+    }
+}
+
 pub fn load_brand_from_index(index: i32) -> Result<LoadBrand, String> {
     match index {
         0 => Ok(LoadBrand::Smart),
@@ -261,6 +286,115 @@ pub fn load_brand_label(brand: LoadBrand) -> &'static str {
         LoadBrand::Globe => "Globe",
         LoadBrand::Tm => "TM",
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromoFormValues {
+    pub brand_index: i32,
+    pub code: SharedString,
+    pub description: SharedString,
+    pub load_amount: SharedString,
+    pub price: SharedString,
+    pub status_index: i32,
+}
+
+impl PromoFormValues {
+    pub fn from_promo(promo: &Promo) -> Self {
+        Self {
+            brand_index: load_brand_index(promo.brand),
+            code: promo.code.as_str().into(),
+            description: promo.description.as_deref().unwrap_or_default().into(),
+            load_amount: format_price_editable(promo.load_amount),
+            price: format_price_editable(promo.price),
+            status_index: form_status_index(promo.status),
+        }
+    }
+}
+
+pub fn parse_promo_form(input: &PromoFormValues) -> Result<NewPromo, String> {
+    let brand = load_brand_from_index(input.brand_index)?;
+    let trimmed_code = input.code.trim();
+    if trimmed_code.is_empty() {
+        return Err("Promo code is required.".to_owned());
+    }
+
+    let load_amount = parse_price_field("Load amount", &input.load_amount)?;
+    if load_amount == PriceCents::ZERO {
+        return Err("Load amount must be greater than zero.".to_owned());
+    }
+
+    let price = parse_price_field("Selling price", &input.price)?;
+    if price < load_amount {
+        return Err(format!(
+            "Selling price ({price}) cannot be less than load amount ({load_amount})."
+        ));
+    }
+
+    let status = match input.status_index {
+        0 => ProductStatus::Active,
+        1 => ProductStatus::Inactive,
+        _ => return Err("Select a valid status.".to_owned()),
+    };
+
+    validate_new_promo(NewPromo {
+        brand,
+        code: trimmed_code.to_owned(),
+        description: non_empty_opt(&input.description),
+        load_amount,
+        price,
+        status,
+    })
+    .map_err(|err| err.to_string())
+}
+
+pub fn parse_eload_markup_field(label: &str, raw: &str) -> Result<MarkupRate, String> {
+    let cleaned = raw.trim().strip_suffix('%').unwrap_or(raw).trim();
+    let rate = MarkupRate::try_from(cleaned).map_err(|err| match err {
+        DecimalParseErr::Empty => {
+            format!("{label}: enter a percentage between 0% and 100%.")
+        }
+        DecimalParseErr::NotANumber => {
+            format!("{label}: enter a valid percentage like 4 or 2.5.")
+        }
+        DecimalParseErr::TooManyDecimals => {
+            format!("{label}: use at most two decimal places.")
+        }
+        DecimalParseErr::Negative => format!("{label}: percentage cannot be negative."),
+        DecimalParseErr::OutOfRange => {
+            format!("{label}: percentage must be between 0% and 100%.")
+        }
+    })?;
+
+    validate_markup(rate).map_err(|err| match err {
+        ELoadError::MarkupOutOfRange(_) => {
+            format!("{label}: percentage must be between 0% and 100%.")
+        }
+        other => other.to_string(),
+    })
+}
+
+pub fn to_eload_promo_row(promo: &Promo) -> ELoadPromoRow {
+    let inactive = promo.status == ProductStatus::Inactive;
+    ELoadPromoRow {
+        code: promo.code.as_str().into(),
+        description: promo.description.as_deref().unwrap_or_default().into(),
+        brand_label: load_brand_label(promo.brand).into(),
+        load_amount: promo.load_amount.to_string().into(),
+        price: promo.price.to_string().into(),
+        status_text: if inactive { "Inactive" } else { "Active" }.into(),
+        status_tone: if inactive {
+            BadgeTone::Muted
+        } else {
+            BadgeTone::Good
+        },
+        inactive,
+    }
+}
+
+pub fn format_eload_markup_sample(rate: MarkupRate) -> SharedString {
+    let p50 = regular_load_price(rate, PriceCents::from_cents(5_000));
+    let p100 = regular_load_price(rate, PriceCents::from_cents(10_000));
+    slint::format!("₱50.00 → {p50} · ₱100.00 → {p100}")
 }
 
 pub fn evaluate_cash(total: PriceCents, cash_raw: &str) -> CashEvaluation {
@@ -1034,5 +1168,148 @@ mod tests {
         );
         assert!(parse_regular_load_form(0, "09181234567", "0").is_err());
         assert!(parse_regular_load_form(0, "bad-phone", "50").is_err());
+    }
+
+    #[test]
+    fn promo_form_roundtrip_validation_and_row_formatting() {
+        use pharmacia_core::model::PromoId;
+
+        assert_eq!(load_brand_index(LoadBrand::Smart), 0);
+        assert_eq!(load_brand_index(LoadBrand::Tnt), 1);
+        assert_eq!(load_brand_index(LoadBrand::Globe), 2);
+        assert_eq!(load_brand_index(LoadBrand::Tm), 3);
+
+        assert_eq!(filter_load_brand_from_index(0), None);
+        assert_eq!(filter_load_brand_from_index(1), Some(LoadBrand::Smart));
+        assert_eq!(filter_load_brand_from_index(2), Some(LoadBrand::Tnt));
+        assert_eq!(filter_load_brand_from_index(3), Some(LoadBrand::Globe));
+        assert_eq!(filter_load_brand_from_index(4), Some(LoadBrand::Tm));
+
+        let promo = Promo {
+            id: PromoId(12),
+            brand: LoadBrand::Tnt,
+            code: "SURFSAYA20".into(),
+            description: Some("200MB + unli calls".into()),
+            load_amount: cents("20.00"),
+            price: cents("22.00"),
+            status: ProductStatus::Active,
+        };
+        let form = PromoFormValues::from_promo(&promo);
+        assert_eq!(form.brand_index, 1);
+        assert_eq!(form.code, "SURFSAYA20");
+        assert_eq!(form.description, "200MB + unli calls");
+        assert_eq!(form.load_amount, "20.00");
+        assert_eq!(form.price, "22.00");
+        assert_eq!(form.status_index, 0);
+
+        let parsed = parse_promo_form(&PromoFormValues {
+            code: "  SURFSAYA20 ".into(),
+            description: "  200MB + unli calls ".into(),
+            load_amount: "₱20.00".into(),
+            price: "₱22".into(),
+            ..form.clone()
+        })
+        .unwrap();
+        assert_eq!(
+            parsed,
+            NewPromo {
+                brand: LoadBrand::Tnt,
+                code: "SURFSAYA20".into(),
+                description: Some("200MB + unli calls".into()),
+                load_amount: cents("20.00"),
+                price: cents("22.00"),
+                status: ProductStatus::Active,
+            }
+        );
+
+        let at_par = parse_promo_form(&PromoFormValues {
+            description: "   ".into(),
+            price: "20.00".into(),
+            status_index: 1,
+            ..form.clone()
+        })
+        .unwrap();
+        assert_eq!(at_par.description, None);
+        assert_eq!(at_par.price, cents("20.00"));
+        assert_eq!(at_par.status, ProductStatus::Inactive);
+
+        assert_eq!(
+            parse_promo_form(&PromoFormValues {
+                code: "   ".into(),
+                ..form.clone()
+            }),
+            Err("Promo code is required.".to_owned())
+        );
+        assert_eq!(
+            parse_promo_form(&PromoFormValues {
+                load_amount: "0".into(),
+                ..form.clone()
+            }),
+            Err("Load amount must be greater than zero.".to_owned())
+        );
+        assert_eq!(
+            parse_promo_form(&PromoFormValues {
+                load_amount: "50.00".into(),
+                price: "48.00".into(),
+                ..form
+            }),
+            Err("Selling price (₱48.00) cannot be less than load amount (₱50.00).".to_owned())
+        );
+
+        let active_row = to_eload_promo_row(&promo);
+        assert_eq!(active_row.brand_label, "TNT");
+        assert_eq!(active_row.load_amount, "₱20.00");
+        assert_eq!(active_row.price, "₱22.00");
+        assert_eq!(active_row.status_text, "Active");
+        assert_eq!(active_row.status_tone, BadgeTone::Good);
+        assert!(!active_row.inactive);
+
+        let inactive_row = to_eload_promo_row(&Promo {
+            description: None,
+            status: ProductStatus::Inactive,
+            ..promo
+        });
+        assert_eq!(inactive_row.description, "");
+        assert_eq!(inactive_row.status_text, "Inactive");
+        assert_eq!(inactive_row.status_tone, BadgeTone::Muted);
+        assert!(inactive_row.inactive);
+    }
+
+    #[test]
+    fn eload_markup_parser_and_sample_formatter() {
+        assert_eq!(parse_eload_markup_field("Smart & TNT markup", "0"), Ok(MarkupRate::ZERO));
+        assert_eq!(parse_eload_markup_field("Smart & TNT markup", " 4% "), Ok(pct("4")));
+        assert_eq!(parse_eload_markup_field("Globe & TM markup", "2.5"), Ok(pct("2.5")));
+        assert_eq!(parse_eload_markup_field("Globe & TM markup", "100%"), Ok(pct("100")));
+
+        assert_eq!(
+            parse_eload_markup_field("Smart & TNT markup", "100.01"),
+            Err("Smart & TNT markup: percentage must be between 0% and 100%.".to_owned())
+        );
+        assert_eq!(
+            parse_eload_markup_field("Smart & TNT markup", "1500"),
+            Err("Smart & TNT markup: percentage must be between 0% and 100%.".to_owned())
+        );
+        assert_eq!(
+            parse_eload_markup_field("Globe & TM markup", "-1"),
+            Err("Globe & TM markup: percentage cannot be negative.".to_owned())
+        );
+        assert_eq!(
+            parse_eload_markup_field("Globe & TM markup", "  "),
+            Err("Globe & TM markup: enter a percentage between 0% and 100%.".to_owned())
+        );
+        assert_eq!(
+            parse_eload_markup_field("Globe & TM markup", "abc"),
+            Err("Globe & TM markup: enter a valid percentage like 4 or 2.5.".to_owned())
+        );
+
+        assert_eq!(
+            format_eload_markup_sample(MarkupRate::ZERO),
+            "₱50.00 → ₱50.00 · ₱100.00 → ₱100.00"
+        );
+        assert_eq!(
+            format_eload_markup_sample(pct("2")),
+            "₱50.00 → ₱51.00 · ₱100.00 → ₱102.00"
+        );
     }
 }

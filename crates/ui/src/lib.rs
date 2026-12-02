@@ -9,6 +9,7 @@ pub type SharedConn = Rc<RefCell<Connection>>;
 
 pub mod app;
 pub mod demo;
+pub mod eload;
 pub mod format;
 pub mod inventory;
 pub mod pos;
