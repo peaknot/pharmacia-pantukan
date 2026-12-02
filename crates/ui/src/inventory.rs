@@ -516,7 +516,7 @@ mod tests {
                 price_override: None,
                 category: Category::Medicine(Drug {
                     brand_name: Some("Biogesic".into()),
-                    strength: Some("500 mg".into()),
+                    strength: "500 mg".into(),
                 }),
                 status: ProductStatus::Active,
             },
@@ -587,6 +587,20 @@ mod tests {
 
         let mut ctrl = InventoryController::with_clock(conn, fixed_now).unwrap();
         assert!(ctrl.has_selection());
+
+        let missing_strength = ctrl
+            .create_product(&ProductFormValues {
+                category_index: 0,
+                name: "Cetirizine".into(),
+                brand: "".into(),
+                strength: "   ".into(),
+                size: "".into(),
+                markup: "50".into(),
+                price_override: "".into(),
+                status_index: 0,
+            })
+            .unwrap_err();
+        assert!(missing_strength.contains("Strength is required."));
 
         let created = ctrl
             .create_product(&ProductFormValues {

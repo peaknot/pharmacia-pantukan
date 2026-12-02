@@ -28,7 +28,7 @@ impl ProductFormValues {
         let (brand, strength) = match &product.category {
             Category::Medicine(drug) => (
                 drug.brand_name.as_deref().unwrap_or_default().into(),
-                drug.strength.as_deref().unwrap_or_default().into(),
+                drug.strength.as_str().into(),
             ),
             _ => (SharedString::new(), SharedString::new()),
         };
@@ -148,10 +148,16 @@ pub fn parse_product_form(input: &ProductFormValues) -> Result<NewProduct, Strin
     }
 
     let category = match input.category_index {
-        0 => Category::Medicine(Drug {
-            brand_name: non_empty_opt(&input.brand),
-            strength: non_empty_opt(&input.strength),
-        }),
+        0 => {
+            let trimmed_strength = input.strength.trim();
+            if trimmed_strength.is_empty() {
+                return Err("Strength is required.".to_owned());
+            }
+            Category::Medicine(Drug {
+                brand_name: non_empty_opt(&input.brand),
+                strength: trimmed_strength.to_owned(),
+            })
+        }
         1 => Category::Cosmetics,
         2 => Category::Food,
         3 => Category::Beverage,
@@ -298,9 +304,7 @@ pub fn format_subtitle(product: &Product) -> SharedString {
         if let Some(brand) = drug.brand_name.as_deref() {
             parts.push(brand);
         }
-        if let Some(strength) = drug.strength.as_deref() {
-            parts.push(strength);
-        }
+        parts.push(drug.strength.as_str());
     }
     if let Some(size) = product.size.as_deref() {
         parts.push(size);
@@ -555,7 +559,7 @@ mod tests {
             category_index: 0,
             name: "  Paracetamol ".into(),
             brand: " Biogesic ".into(),
-            strength: "  ".into(),
+            strength: " 500 mg tab ".into(),
             size: " 10s ".into(),
             markup: "35%".into(),
             price_override: "  ".into(),
@@ -570,11 +574,42 @@ mod tests {
                 price_override: None,
                 category: Category::Medicine(Drug {
                     brand_name: Some("Biogesic".into()),
-                    strength: None,
+                    strength: "500 mg tab".into(),
                 }),
                 status: ProductStatus::Active,
             }
         );
+
+        let unbranded_med = ProductFormValues {
+            brand: "  ".into(),
+            strength: " 200 mg ".into(),
+            ..med_form.clone()
+        };
+        assert_eq!(
+            parse_product_form(&unbranded_med).unwrap(),
+            NewProduct {
+                name: "Paracetamol".into(),
+                size: Some("10s".into()),
+                markup: pct("35"),
+                price_override: None,
+                category: Category::Medicine(Drug {
+                    brand_name: None,
+                    strength: "200 mg".into(),
+                }),
+                status: ProductStatus::Active,
+            }
+        );
+
+        for blank in ["", "   "] {
+            let missing_strength = ProductFormValues {
+                strength: blank.into(),
+                ..med_form.clone()
+            };
+            assert_eq!(
+                parse_product_form(&missing_strength),
+                Err("Strength is required.".to_owned())
+            );
+        }
 
         // Switching from Medicine -> Food ignores leftover brand/strength text.
         let food_form = ProductFormValues {
@@ -649,7 +684,7 @@ mod tests {
             price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("Biogesic".into()),
-                strength: Some("500 mg tab".into()),
+                strength: "500 mg tab".into(),
             }),
             status: ProductStatus::Active,
         };
@@ -658,6 +693,7 @@ mod tests {
         let form = ProductFormValues::from_product(&med);
         assert_eq!(form.category_index, 0);
         assert_eq!(form.brand, "Biogesic");
+        assert_eq!(form.strength, "500 mg tab");
         assert_eq!(form.markup, "35");
         assert_eq!(form.price_override, "");
 
@@ -891,7 +927,7 @@ mod tests {
             price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("Biogesic".into()),
-                strength: Some("500 mg tab".into()),
+                strength: "500 mg tab".into(),
             }),
             status: ProductStatus::Active,
         };

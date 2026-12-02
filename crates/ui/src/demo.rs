@@ -122,7 +122,7 @@ fn seed_products_if_empty(
             price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("Biogesic".into()),
-                strength: Some("500 mg tab".into()),
+                strength: "500 mg tab".into(),
             }),
             status: ProductStatus::Active,
         },
@@ -164,7 +164,7 @@ fn seed_products_if_empty(
             price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: Some("Amoxil".into()),
-                strength: Some("250 mg cap".into()),
+                strength: "250 mg cap".into(),
             }),
             status: ProductStatus::Active,
         },
@@ -188,7 +188,7 @@ fn seed_products_if_empty(
             price_override: None,
             category: Category::Medicine(Drug {
                 brand_name: None,
-                strength: Some("200 mg tab".into()),
+                strength: "200 mg tab".into(),
             }),
             status: ProductStatus::Active,
         },
