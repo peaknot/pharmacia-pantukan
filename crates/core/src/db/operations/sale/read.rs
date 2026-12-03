@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
-use crate::db::operations::push_param;
+use crate::db::operations::{like_contains_patterns, push_param};
 use crate::db::{DbError, sql_types};
 use crate::model::{
     ELoadLine, ELoadLineId, GoodsLine, PriceCents, PromoId, Sale, SaleFilter, SaleId, SaleStatus,
@@ -14,7 +14,9 @@ SELECT s.id,
        s.created_at,
        s.status,
        s.closed_at,
+       st.goods_cents,
        st.total_cents,
+       st.refunded_cents,
        (SELECT COUNT(*) FROM goods_line gl WHERE gl.sale_id = s.id) AS goods_lines,
        (SELECT COUNT(*) FROM eload_line el WHERE el.sale_id = s.id) AS load_lines,
        (SELECT COUNT(*) FROM eload_line el WHERE el.sale_id = s.id AND el.status = 'pending') AS pending_loads
@@ -32,7 +34,7 @@ pub fn get_sale(conn: &Connection, id: SaleId) -> Result<Option<Sale>, DbError> 
     }
 }
 
-pub(super) fn load_sale(conn: &Connection, id: SaleId) -> Result<Option<Sale>, DbError> {
+pub(crate) fn load_sale(conn: &Connection, id: SaleId) -> Result<Option<Sale>, DbError> {
     let header = conn
         .query_row(
             "SELECT id, created_at, status, closed_at FROM sale WHERE id = ?1",
@@ -110,6 +112,12 @@ pub fn list_sales(conn: &Connection, filter: &SaleFilter) -> Result<Vec<SaleSumm
         clauses.push(format!("s.created_at <= ?{i}"));
     }
 
+    if let Some(raw) = filter.query.as_deref()
+        && !push_sale_query_clause(&mut params, &mut clauses, raw)
+    {
+        return Ok(Vec::new());
+    }
+
     if !clauses.is_empty() {
         sql.push_str(" WHERE ");
         sql.push_str(&clauses.join(" AND "));
@@ -174,6 +182,67 @@ fn map_eload_line(row: &Row<'_>) -> rusqlite::Result<ELoadLine> {
     })
 }
 
+fn push_sale_query_clause(
+    params: &mut Vec<Box<dyn ToSql>>,
+    clauses: &mut Vec<String>,
+    raw: &str,
+) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    if let Some(id_str) = trimmed.strip_prefix('#') {
+        if let Some(id) = parse_positive_sale_id(id_str) {
+            let i = push_param(params, id);
+            clauses.push(format!("s.id = ?{i}"));
+            return true;
+        }
+        return false;
+    }
+
+    if let Some(id) = parse_positive_sale_id(trimmed) {
+        let id_idx = push_param(params, id);
+        let pattern = like_contains_patterns(trimmed)
+            .into_iter()
+            .next()
+            .expect("non-empty digits yield one pattern");
+        let pat_idx = push_param(params, pattern);
+        clauses.push(format!(
+            "(s.id = ?{id_idx} OR EXISTS (SELECT 1 FROM goods_line gl JOIN product p ON p.id = gl.product_id WHERE gl.sale_id = s.id AND {}))",
+            product_like_clause(pat_idx)
+        ));
+        return true;
+    }
+
+    let token_checks: Vec<String> = like_contains_patterns(trimmed)
+        .into_iter()
+        .map(|pattern| {
+            let idx = push_param(params, pattern);
+            product_like_clause(idx)
+        })
+        .collect();
+
+    clauses.push(format!(
+        "EXISTS (SELECT 1 FROM goods_line gl JOIN product p ON p.id = gl.product_id WHERE gl.sale_id = s.id AND {})",
+        token_checks.join(" AND ")
+    ));
+    true
+}
+
+fn parse_positive_sale_id(raw: &str) -> Option<SaleId> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<i64>().ok().filter(|&id| id > 0).map(SaleId)
+}
+
+fn product_like_clause(param_idx: usize) -> String {
+    format!(
+        r"(p.name LIKE ?{param_idx} ESCAPE '\' OR p.brand_name LIKE ?{param_idx} ESCAPE '\' OR p.strength LIKE ?{param_idx} ESCAPE '\' OR p.size LIKE ?{param_idx} ESCAPE '\')"
+    )
+}
+
 fn map_sale_summary(row: &Row<'_>) -> rusqlite::Result<SaleSummary> {
     let (id, created_at, status) = map_sale_header(row)?;
 
@@ -181,9 +250,11 @@ fn map_sale_summary(row: &Row<'_>) -> rusqlite::Result<SaleSummary> {
         id,
         created_at,
         status,
-        total: row.get(4)?,
-        goods_lines: row.get(5)?,
-        load_lines: row.get(6)?,
-        pending_loads: row.get(7)?,
+        goods_total: row.get(4)?,
+        total: row.get(5)?,
+        refunded: row.get(6)?,
+        goods_lines: row.get(7)?,
+        load_lines: row.get(8)?,
+        pending_loads: row.get(9)?,
     })
 }

@@ -41,7 +41,9 @@ pub struct SaleSummary {
     pub id: SaleId,
     pub created_at: DateTime<Utc>,
     pub status: SaleStatus,
+    pub goods_total: PriceCents,
     pub total: PriceCents,
+    pub refunded: PriceCents,
     pub goods_lines: u32,
     pub load_lines: u32,
     pub pending_loads: u32,
@@ -52,6 +54,7 @@ pub struct SaleFilter {
     pub statuses: Option<Vec<SaleStatusKind>>,
     pub created_from: Option<DateTime<Utc>>,
     pub created_to: Option<DateTime<Utc>>,
+    pub query: Option<String>,
     pub sort_dir: SortDir,
 }
 
@@ -61,6 +64,7 @@ impl Default for SaleFilter {
             statuses: None,
             created_from: None,
             created_to: None,
+            query: None,
             sort_dir: SortDir::Desc,
         }
     }
@@ -156,6 +160,7 @@ mod tests {
         assert_eq!(filter.statuses, None);
         assert_eq!(filter.created_from, None);
         assert_eq!(filter.created_to, None);
+        assert_eq!(filter.query, None);
         assert_eq!(filter.sort_dir, SortDir::Desc);
     }
 

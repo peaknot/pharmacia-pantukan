@@ -6,7 +6,7 @@ use crate::db::operations::sale::SaleOpError;
 use crate::db::operations::sale::read::load_sale;
 use crate::db::operations::sale::write::update_sale_status;
 use crate::logic;
-use crate::model::{BatchDeduction, ProductId, ProductStatus, Sale, SaleId, StockBatch};
+use crate::model::{GoodsBatchRecord, ProductId, ProductStatus, Sale, SaleId, StockBatch};
 
 pub fn complete_sale(
     conn: &mut Connection,
@@ -18,7 +18,7 @@ pub fn complete_sale(
     let sale = load_sale(&tx, sale_id)?.ok_or(SaleOpError::SaleNotFound(sale_id))?;
     let completed = logic::sale::complete(sale, now)?;
 
-    let mut deductions: Vec<BatchDeduction> = Vec::new();
+    let mut deductions: Vec<GoodsBatchRecord> = Vec::new();
     for line in &completed.goods {
         let status: ProductStatus = tx.query_row(
             "SELECT status FROM product WHERE id = ?1",
@@ -32,18 +32,26 @@ pub fn complete_sale(
 
         let batches = load_in_stock_batches(&tx, line.product_id)?;
 
-        deductions.extend(logic::stock::allocate_fefo(
-            line.product_id,
-            &batches,
-            line.qty,
-            today,
-        )?);
+        deductions.extend(
+            logic::stock::allocate_fefo(line.product_id, &batches, line.qty, today)?
+                .into_iter()
+                .map(|d| GoodsBatchRecord {
+                    product_id: line.product_id,
+                    batch_id: d.batch_id,
+                    qty: d.qty,
+                }),
+        );
     }
 
     if !deductions.is_empty() {
+        let mut insert_batch_stmt = tx.prepare(
+            "INSERT INTO goods_line_batch (sale_id, product_id, batch_id, qty)
+             VALUES (?1, ?2, ?3, ?4)",
+        )?;
         let mut update_stmt =
             tx.prepare("UPDATE stock_batch SET qty_on_hand = qty_on_hand - ?1 WHERE id = ?2")?;
         for d in deductions {
+            insert_batch_stmt.execute(params![sale_id, d.product_id, d.batch_id, d.qty])?;
             update_stmt.execute(params![d.qty, d.batch_id])?;
         }
     }
