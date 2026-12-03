@@ -76,6 +76,16 @@ CREATE TABLE goods_line (
 CREATE INDEX goods_line_sale    ON goods_line(sale_id);
 CREATE INDEX goods_line_product ON goods_line(product_id);
 
+CREATE TABLE goods_line_batch (
+    sale_id    INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    batch_id   INTEGER NOT NULL REFERENCES stock_batch(id),
+    qty        INTEGER NOT NULL CHECK (qty > 0),
+    PRIMARY KEY (sale_id, product_id, batch_id),
+    FOREIGN KEY (sale_id, product_id) REFERENCES goods_line(sale_id, product_id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX goods_line_batch_batch ON goods_line_batch(batch_id);
+
 CREATE TABLE eload_line (
     id                INTEGER PRIMARY KEY,
     sale_id           INTEGER NOT NULL REFERENCES sale(id) ON DELETE CASCADE,
@@ -175,6 +185,126 @@ BEFORE DELETE ON eload_line
 WHEN OLD.status = 'sent'
 BEGIN SELECT RAISE(ABORT, 'sent load lines cannot be deleted'); END;
 
+CREATE TRIGGER goods_line_batch_open_sale
+BEFORE INSERT ON goods_line_batch
+WHEN (SELECT status FROM sale WHERE id = NEW.sale_id) IN ('completed','cancelled')
+BEGIN SELECT RAISE(ABORT, 'sale is closed; start a new sale'); END;
+
+CREATE TRIGGER goods_line_batch_no_update
+BEFORE UPDATE ON goods_line_batch
+BEGIN SELECT RAISE(ABORT, 'goods line batch records cannot be modified'); END;
+
+CREATE TRIGGER goods_line_batch_no_delete
+BEFORE DELETE ON goods_line_batch
+WHEN (SELECT status FROM sale WHERE id = OLD.sale_id) IN ('completed','cancelled')
+BEGIN SELECT RAISE(ABORT, 'closed sale batch records cannot be deleted'); END;
+
+------------------------------------------------------------ refunds
+CREATE TABLE refund (
+    id         INTEGER PRIMARY KEY,
+    sale_id    INTEGER NOT NULL REFERENCES sale(id),
+    created_at TEXT    NOT NULL,
+    reason     TEXT    NOT NULL CHECK (length(trim(reason)) > 0)
+) STRICT;
+CREATE INDEX refund_sale ON refund(sale_id);
+
+CREATE TABLE refund_line (
+    id               INTEGER PRIMARY KEY,
+    refund_id        INTEGER NOT NULL REFERENCES refund(id),
+    product_id       INTEGER NOT NULL REFERENCES product(id),
+    qty              INTEGER NOT NULL CHECK (qty > 0),
+    unit_price_cents INTEGER NOT NULL CHECK (unit_price_cents >= 0),
+    UNIQUE (refund_id, product_id)
+) STRICT;
+CREATE INDEX refund_line_refund  ON refund_line(refund_id);
+CREATE INDEX refund_line_product ON refund_line(product_id);
+
+CREATE TABLE refund_line_batch (
+    refund_id  INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    batch_id   INTEGER NOT NULL REFERENCES stock_batch(id),
+    qty        INTEGER NOT NULL CHECK (qty > 0),
+    PRIMARY KEY (refund_id, product_id, batch_id),
+    FOREIGN KEY (refund_id, product_id) REFERENCES refund_line(refund_id, product_id)
+) STRICT;
+CREATE INDEX refund_line_batch_batch ON refund_line_batch(batch_id);
+
+CREATE TRIGGER refund_completed_sale_only
+BEFORE INSERT ON refund
+WHEN (SELECT status FROM sale WHERE id = NEW.sale_id) IS NOT 'completed'
+BEGIN SELECT RAISE(ABORT, 'only completed sales can be refunded'); END;
+
+CREATE TRIGGER refund_no_update
+BEFORE UPDATE ON refund
+BEGIN SELECT RAISE(ABORT, 'refund records are final'); END;
+
+CREATE TRIGGER refund_no_delete
+BEFORE DELETE ON refund
+BEGIN SELECT RAISE(ABORT, 'refund records cannot be deleted'); END;
+
+CREATE TRIGGER refund_line_valid_goods_and_qty
+BEFORE INSERT ON refund_line
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM refund r
+    JOIN goods_line gl ON gl.sale_id = r.sale_id AND gl.product_id = NEW.product_id
+    WHERE r.id = NEW.refund_id
+      AND gl.unit_price_cents = NEW.unit_price_cents
+      AND COALESCE((
+          SELECT SUM(rl.qty)
+          FROM refund r2
+          JOIN refund_line rl ON rl.refund_id = r2.id
+          WHERE r2.sale_id = r.sale_id AND rl.product_id = NEW.product_id
+      ), 0) + NEW.qty <= gl.qty
+)
+BEGIN SELECT RAISE(ABORT, 'refund line exceeds sold quantity or mismatches sale goods'); END;
+
+CREATE TRIGGER refund_line_no_update
+BEFORE UPDATE ON refund_line
+BEGIN SELECT RAISE(ABORT, 'refund lines are final'); END;
+
+CREATE TRIGGER refund_line_no_delete
+BEFORE DELETE ON refund_line
+BEGIN SELECT RAISE(ABORT, 'refund lines cannot be deleted'); END;
+
+CREATE TRIGGER refund_line_batch_valid_slot
+BEFORE INSERT ON refund_line_batch
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM refund r
+    JOIN refund_line rl
+      ON rl.refund_id = r.id
+     AND rl.product_id = NEW.product_id
+    JOIN goods_line_batch glb
+      ON glb.sale_id = r.sale_id
+     AND glb.product_id = NEW.product_id
+     AND glb.batch_id = NEW.batch_id
+    WHERE r.id = NEW.refund_id
+      AND COALESCE((
+          SELECT SUM(rlb.qty)
+          FROM refund r2
+          JOIN refund_line_batch rlb ON rlb.refund_id = r2.id
+          WHERE r2.sale_id = r.sale_id
+            AND rlb.product_id = NEW.product_id
+            AND rlb.batch_id = NEW.batch_id
+      ), 0) + NEW.qty <= glb.qty
+      AND COALESCE((
+          SELECT SUM(rlb2.qty)
+          FROM refund_line_batch rlb2
+          WHERE rlb2.refund_id = NEW.refund_id
+            AND rlb2.product_id = NEW.product_id
+      ), 0) + NEW.qty <= rl.qty
+)
+BEGIN SELECT RAISE(ABORT, 'refund batch allocation exceeds sold batch deduction'); END;
+
+CREATE TRIGGER refund_line_batch_no_update
+BEFORE UPDATE ON refund_line_batch
+BEGIN SELECT RAISE(ABORT, 'refund batch records are final'); END;
+
+CREATE TRIGGER refund_line_batch_no_delete
+BEFORE DELETE ON refund_line_batch
+BEGIN SELECT RAISE(ABORT, 'refund batch records cannot be deleted'); END;
+
 ------------------------------------------------------------ views
 CREATE VIEW product_stock AS
 SELECT p.id                                                AS product_id,
@@ -186,8 +316,18 @@ GROUP BY p.id;
 
 -- failed loads are not charged
 CREATE VIEW sale_total AS
-SELECT s.id AS sale_id,
-       COALESCE((SELECT SUM(qty * unit_price_cents) FROM goods_line WHERE sale_id = s.id), 0)
-     + COALESCE((SELECT SUM(price_cents) FROM eload_line
-                 WHERE sale_id = s.id AND status <> 'failed'), 0) AS total_cents
-FROM sale s;
+SELECT sub.sale_id,
+       sub.goods_cents,
+       sub.goods_cents + sub.eload_cents AS total_cents,
+       sub.refunded_cents
+FROM (
+    SELECT s.id AS sale_id,
+           COALESCE((SELECT SUM(qty * unit_price_cents) FROM goods_line WHERE sale_id = s.id), 0) AS goods_cents,
+           COALESCE((SELECT SUM(price_cents) FROM eload_line
+                     WHERE sale_id = s.id AND status <> 'failed'), 0) AS eload_cents,
+           COALESCE((SELECT SUM(rl.qty * rl.unit_price_cents)
+                     FROM refund rf
+                     JOIN refund_line rl ON rl.refund_id = rf.id
+                     WHERE rf.sale_id = s.id), 0) AS refunded_cents
+    FROM sale s
+) sub;
