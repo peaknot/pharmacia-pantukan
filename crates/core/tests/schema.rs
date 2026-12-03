@@ -8,7 +8,7 @@ use pharmacia_core::logic;
 use pharmacia_core::model::{
     BatchId, Category, CategoryKind, Drug, ELoadLine, ELoadLineId, GoodsLine, LoadBrand, LoadKind,
     LoadStatus, MarkupRate, Network, PhoneNumber, PriceCents, ProductId, ProductStatus, PromoId,
-    Sale, SaleId, SaleStatus, SaleStatusKind,
+    RefundId, Sale, SaleId, SaleStatus, SaleStatusKind,
 };
 use rusqlite::{Connection, params};
 
@@ -111,6 +111,13 @@ fn conversions_round_trip() {
             .get::<_, PromoId>(0))
             .unwrap(),
         PromoId(10)
+    );
+
+    assert_eq!(
+        conn.query_row("SELECT ?1", params![RefundId(12)], |r| r
+            .get::<_, RefundId>(0))
+            .unwrap(),
+        RefundId(12)
     );
 
     let line_11 = ELoadLineId::new(11).unwrap();
@@ -1052,4 +1059,234 @@ fn sale_line_unique_and_safety_triggers() {
     .unwrap();
     conn.execute("DELETE FROM sale WHERE id = ?1", params![draft_sale])
         .unwrap();
+}
+
+#[test]
+fn refund_tables_enforce_completed_sale_valid_goods_qty_caps_and_immutability() {
+    let conn = open_in_memory().unwrap();
+    let prod = insert_product(&conn, "Biogesic", CategoryKind::Medicine, 2500, None);
+    let other_prod = insert_product(&conn, "Water", CategoryKind::Beverage, 2500, None);
+    conn.execute(
+        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, received_at)
+         VALUES (?1, 10, 10, 4000, 400, '2026-12-01T00:00:00Z')",
+        params![prod],
+    )
+    .unwrap();
+    let batch_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, received_at)
+         VALUES (?1, 10, 10, 4000, 400, '2026-12-01T00:00:00Z')",
+        params![prod],
+    )
+    .unwrap();
+    let other_batch_id = conn.last_insert_rowid();
+
+    // Non-completed sales ('new', 'ongoing', 'paused', 'cancelled') cannot receive refunds
+    for (status, closed_at) in [
+        ("new", None),
+        ("ongoing", None),
+        ("paused", None),
+        ("cancelled", Some(Utc::now())),
+    ] {
+        let s_id = insert_sale(&conn, status, closed_at);
+        let err = conn
+            .execute(
+                "INSERT INTO refund (sale_id, created_at, reason) VALUES (?1, '2026-12-02T01:00:00Z', 'wrong item')",
+                params![s_id],
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("completed"));
+    }
+
+    // Open sale accepts goods_line_batch while open, rejects qty <= 0, and cascades on delete
+    let draft_sale = insert_sale(&conn, "ongoing", None);
+    conn.execute(
+        "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+         VALUES (?1, ?2, 2, 400, 500)",
+        params![draft_sale, prod],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "INSERT INTO goods_line_batch (sale_id, product_id, batch_id, qty) VALUES (?1, ?2, ?3, 0)",
+            params![draft_sale, prod, batch_id],
+        )
+        .is_err()
+    );
+    conn.execute(
+        "INSERT INTO goods_line_batch (sale_id, product_id, batch_id, qty) VALUES (?1, ?2, ?3, 2)",
+        params![draft_sale, prod, batch_id],
+    )
+    .unwrap();
+    assert!(
+        conn.execute(
+            "UPDATE goods_line_batch SET qty = 1 WHERE sale_id = ?1 AND product_id = ?2 AND batch_id = ?3",
+            params![draft_sale, prod, batch_id],
+        )
+        .is_err()
+    );
+    conn.execute("DELETE FROM sale WHERE id = ?1", params![draft_sale])
+        .unwrap();
+
+    // Completed sale with goods + sent e-load + failed e-load
+    let completed_sale = insert_sale(&conn, "ongoing", None);
+    conn.execute(
+        "INSERT INTO goods_line (sale_id, product_id, qty, unit_cost_cents, unit_price_cents)
+         VALUES (?1, ?2, 3, 400, 500)",
+        params![completed_sale, prod],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO goods_line_batch (sale_id, product_id, batch_id, qty) VALUES (?1, ?2, ?3, 3)",
+        params![completed_sale, prod, batch_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents, status, resolved_at)
+         VALUES (?1, 1, 'smart', '09181234567', 5000, 5200, 'sent', '2026-12-02T00:20:00Z')",
+        params![completed_sale],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO eload_line (sale_id, line_no, brand, recipient, load_amount_cents, price_cents, status, resolved_at)
+         VALUES (?1, 2, 'globe', '09171234567', 3000, 3100, 'failed', '2026-12-02T00:21:00Z')",
+        params![completed_sale],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sale SET status = 'completed', closed_at = '2026-12-02T00:30:00Z' WHERE id = ?1",
+        params![completed_sale],
+    )
+    .unwrap();
+
+    // Cannot insert goods_line_batch after sale is completed
+    assert!(
+        conn.execute(
+            "INSERT INTO goods_line_batch (sale_id, product_id, batch_id, qty) VALUES (?1, ?2, ?3, 1)",
+            params![completed_sale, prod, other_batch_id],
+        )
+        .is_err()
+    );
+
+    // Blank reason rejected
+    assert!(
+        conn.execute(
+            "INSERT INTO refund (sale_id, created_at, reason) VALUES (?1, '2026-12-02T01:00:00Z', '   ')",
+            params![completed_sale],
+        )
+        .is_err()
+    );
+
+    // Valid partial refund of 2 units
+    conn.execute(
+        "INSERT INTO refund (sale_id, created_at, reason) VALUES (?1, '2026-12-02T01:00:00Z', 'wrong item')",
+        params![completed_sale],
+    )
+    .unwrap();
+    let r1 = conn.last_insert_rowid();
+
+    // Product not in sale rejected
+    assert!(
+        conn.execute(
+            "INSERT INTO refund_line (refund_id, product_id, qty, unit_price_cents) VALUES (?1, ?2, 1, 500)",
+            params![r1, other_prod],
+        )
+        .is_err()
+    );
+    // Mismatched unit_price_cents rejected
+    assert!(
+        conn.execute(
+            "INSERT INTO refund_line (refund_id, product_id, qty, unit_price_cents) VALUES (?1, ?2, 1, 600)",
+            params![r1, prod],
+        )
+        .is_err()
+    );
+
+    conn.execute(
+        "INSERT INTO refund_line (refund_id, product_id, qty, unit_price_cents) VALUES (?1, ?2, 2, 500)",
+        params![r1, prod],
+    )
+    .unwrap();
+    let rl1 = conn.last_insert_rowid();
+
+    // Batch not in goods_line_batch rejected
+    assert!(
+        conn.execute(
+            "INSERT INTO refund_line_batch (refund_id, product_id, batch_id, qty) VALUES (?1, ?2, ?3, 1)",
+            params![r1, prod, other_batch_id],
+        )
+        .is_err()
+    );
+    // Batch qty exceeding refund_line.qty rejected
+    assert!(
+        conn.execute(
+            "INSERT INTO refund_line_batch (refund_id, product_id, batch_id, qty) VALUES (?1, ?2, ?3, 3)",
+            params![r1, prod, batch_id],
+        )
+        .is_err()
+    );
+
+    conn.execute(
+        "INSERT INTO refund_line_batch (refund_id, product_id, batch_id, qty) VALUES (?1, ?2, ?3, 2)",
+        params![r1, prod, batch_id],
+    )
+    .unwrap();
+
+    // Second refund exceeding remaining 1 unit is rejected
+    conn.execute(
+        "INSERT INTO refund (sale_id, created_at, reason) VALUES (?1, '2026-12-02T02:00:00Z', 'extra')",
+        params![completed_sale],
+    )
+    .unwrap();
+    let r2 = conn.last_insert_rowid();
+    assert!(
+        conn.execute(
+            "INSERT INTO refund_line (refund_id, product_id, qty, unit_price_cents) VALUES (?1, ?2, 2, 500)",
+            params![r2, prod],
+        )
+        .is_err()
+    );
+
+    // Write-once triggers block updates and deletes on refund, refund_line, refund_line_batch, and closed goods_line_batch
+    assert!(
+        conn.execute("UPDATE refund SET reason = 'edited' WHERE id = ?1", params![r1])
+            .is_err()
+    );
+    assert!(
+        conn.execute("DELETE FROM refund WHERE id = ?1", params![r1])
+            .is_err()
+    );
+    assert!(
+        conn.execute("UPDATE refund_line SET qty = 1 WHERE id = ?1", params![rl1])
+            .is_err()
+    );
+    assert!(
+        conn.execute("DELETE FROM refund_line WHERE id = ?1", params![rl1])
+            .is_err()
+    );
+    assert!(
+        conn.execute(
+            "UPDATE refund_line_batch SET qty = 1 WHERE refund_id = ?1 AND product_id = ?2 AND batch_id = ?3",
+            params![r1, prod, batch_id],
+        )
+        .is_err()
+    );
+    assert!(
+        conn.execute("DELETE FROM refund_line_batch WHERE refund_id = ?1", params![r1])
+            .is_err()
+    );
+    assert!(
+        conn.execute("DELETE FROM goods_line_batch WHERE sale_id = ?1", params![completed_sale])
+            .is_err()
+    );
+
+    // sale_total reports goods_cents, total_cents, refunded_cents
+    let (goods_c, total_c, ref_c): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT goods_cents, total_cents, refunded_cents FROM sale_total WHERE sale_id = ?1",
+            params![completed_sale],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((goods_c, total_c, ref_c), (1500, 6700, 1000));
 }
