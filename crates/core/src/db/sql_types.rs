@@ -4,7 +4,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use crate::model::{
     BatchDiscard, BatchId, Category, CategoryKind, Drug, ELoadLineId, LoadBrand, LoadKind,
     LoadStatus, MarkupRate, Network, PhoneNumber, PhoneParseError, PriceCents, ProductId,
-    ProductStatus, PromoId, SaleId, SaleStatus, SaleStatusKind,
+    ProductStatus, PromoId, RefundId, SaleId, SaleStatus, SaleStatusKind,
 };
 
 macro_rules! impl_id_to_sql {
@@ -27,6 +27,7 @@ impl_id_to_sql!(ProductId);
 impl_id_to_sql!(BatchId);
 impl_id_to_sql!(SaleId);
 impl_id_to_sql!(PromoId);
+impl_id_to_sql!(RefundId);
 
 impl ToSql for ELoadLineId {
     fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {

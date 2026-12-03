@@ -47,6 +47,9 @@ fn status_name(status: &SaleStatus) -> &'static str {
     }
 }
 
+pub fn get_goods_line(sale: &Sale, id: ProductId) -> Option<&GoodsLine> {
+    sale.goods.iter().find(|gl| gl.product_id == id)
+}
 pub fn is_closed(sale: &Sale) -> bool {
     matches!(
         sale.status,
