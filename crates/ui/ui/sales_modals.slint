@@ -1,0 +1,150 @@
+import { LineEdit, Button, ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PrimaryButton, FormRow, ErrorBox, ModalFrame } from "components.slint";
+import { SalesState, SalesActions } from "sales_globals.slint";
+
+export component RefundModal inherits ModalFrame {
+    title: "Issue Refund";
+    card-width: 560px;
+    escape => { SalesActions.close-modal(); }
+
+    VerticalLayout {
+        spacing: 12px;
+
+        ListView {
+            height: min(240px, max(84px, SalesState.refund-rows.length * 84px));
+
+            for row[i] in SalesState.refund-rows : Rectangle {
+                height: 84px;
+
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+
+                        Text {
+                            text: row.name;
+                            font-size: 0.9375rem;
+                            font-weight: 600;
+                            color: Theme.ink;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            text: "\{row.remaining-text} · \{row.unit-price} each";
+                            font-size: 0.75rem;
+                            color: Theme.ink-2;
+                            overflow: elide;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            Button {
+                                text: "-";
+                                width: 34px;
+                                enabled: row.can-decrement;
+                                clicked => { SalesActions.decrement-refund-qty(i); }
+                            }
+
+                            LineEdit {
+                                width: 56px;
+                                text: row.qty-text;
+                                horizontal-alignment: center;
+                                edited(val) => { SalesActions.set-refund-qty(i, val); }
+                            }
+
+                            Button {
+                                text: "+";
+                                width: 34px;
+                                enabled: row.can-increment;
+                                clicked => { SalesActions.increment-refund-qty(i); }
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: 88px;
+                        text: row.line-total;
+                        font-size: 0.9375rem;
+                        font-weight: 700;
+                        color: Theme.ink;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+            }
+        }
+
+        FormRow {
+            label: "Reason";
+
+            refund-reason-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Reason for refund (required)";
+                text <=> SalesState.refund-reason;
+            }
+        }
+
+        Rectangle {
+            background: Theme.surface-alt;
+            border-radius: Theme.radius;
+            height: total-row.preferred-height;
+
+            total-row := HorizontalLayout {
+                padding: 12px;
+                spacing: 8px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Refund total";
+                    font-size: 0.875rem;
+                    color: Theme.ink-2;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: SalesState.refund-total-preview;
+                    font-size: 1.125rem;
+                    font-weight: 700;
+                    color: Theme.ink;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if SalesState.form-error != "" : ErrorBox {
+            text: SalesState.form-error;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            Button {
+                text: "Cancel";
+                clicked => { SalesActions.close-modal(); }
+            }
+
+            confirm-refund-btn := PrimaryButton {
+                text: "Confirm Refund";
+                clicked => { SalesActions.submit-refund(); }
+            }
+        }
+    }
+}

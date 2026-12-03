@@ -13,7 +13,7 @@ use crate::{
     AppActions, AppScreen, AppState, BadgeTone, BatchRow, CartGoodsRow, CartLoadRow,
     ELoadActions, ELoadModalKind, ELoadPromoRow, ELoadState, HeldSaleRow, InventoryActions,
     InventoryState, MainWindow, ModalKind, PosActions, PosModalKind, PosProductRow, PosState,
-    ProductRow, PromoOptionRow,
+    ProductRow, PromoOptionRow, SalesModalKind, SalesState,
 };
 
 struct InventoryModels {
@@ -158,8 +158,12 @@ fn bind_app_actions(ui: &MainWindow, ctx: AppContext) {
         eload_state.set_form_error(SharedString::new());
         eload_state.set_markup_error(SharedString::new());
         eload_state.set_modal(ELoadModalKind::None);
+        let sales_state = ui.global::<SalesState>();
+        sales_state.set_form_error(SharedString::new());
+        sales_state.set_modal(SalesModalKind::None);
 
         match screen {
+            AppScreen::Sales => {}
             AppScreen::Pos => {
                 let mut c = ctx.pos_ctrl.borrow_mut();
                 match c.refresh() {

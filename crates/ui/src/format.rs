@@ -1,18 +1,23 @@
-use chrono::{Days, NaiveDate};
+use std::collections::HashMap;
+
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use pharmacia_core::decimal::DecimalParseErr;
 use pharmacia_core::logic::eload::{
     ELoadError, regular_load_price, validate_markup, validate_new_promo,
 };
 use pharmacia_core::logic::product::validate_new_product;
+use pharmacia_core::logic::refund::try_compute_refund_total;
 use pharmacia_core::model::{
-    BatchId, Category, CategoryKind, Drug, LoadBrand, MarkupRate, NewProduct, NewPromo,
-    PhoneNumber, PriceCents, Product, ProductStatus, ProductWithStock, Promo, SellableProduct,
+    BatchId, Category, CategoryKind, Drug, ELoadLine, LoadBrand, LoadKind, LoadStatus, MarkupRate,
+    NewProduct, NewPromo, PhoneNumber, PriceCents, Product, ProductId, ProductStatus,
+    ProductWithStock, Promo, PromoId, Refund, SaleStatus, SaleSummary, SellableProduct,
     StockBatch,
 };
 use slint::SharedString;
 
 use crate::{
-    BadgeTone, BatchRow, ELoadPromoRow, PosProductRow, ProductRow, SelectedProductDetail,
+    BadgeTone, BatchRow, CompletedSaleRow, ELoadPromoRow, PosProductRow, ProductRow,
+    SaleDetailGoodsRow, SaleDetailLoadRow, SaleRefundHistoryRow, SelectedProductDetail,
 };
 
 pub const EXPIRING_SOON_DAYS: u64 = 30;
@@ -618,6 +623,190 @@ fn format_expiry_status(
         slint::format!("{exp}")
     };
     (text, tone)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SalesDateFilter {
+    Today,
+    Last7Days,
+    All,
+}
+
+pub fn sales_date_filter_from_index(index: i32) -> SalesDateFilter {
+    match index {
+        0 => SalesDateFilter::Today,
+        1 => SalesDateFilter::Last7Days,
+        _ => SalesDateFilter::All,
+    }
+}
+
+pub fn format_timestamp_local(ts: DateTime<Utc>) -> SharedString {
+    ts.format("%Y-%m-%d %H:%M").to_string().into()
+}
+
+pub fn sale_refund_badge(
+    goods_total: PriceCents,
+    refunded: PriceCents,
+) -> (&'static str, BadgeTone) {
+    if refunded == PriceCents::ZERO {
+        ("Completed", BadgeTone::Good)
+    } else if goods_total > PriceCents::ZERO && refunded >= goods_total {
+        ("Refunded", BadgeTone::Neutral)
+    } else {
+        ("Partial Refund", BadgeTone::Warn)
+    }
+}
+
+pub fn to_completed_sale_row(summary: &SaleSummary) -> CompletedSaleRow {
+    let completed_at = match summary.status {
+        SaleStatus::Completed { completed_at } => completed_at,
+        _ => summary.created_at,
+    };
+    let (status_text, status_tone) = sale_refund_badge(summary.goods_total, summary.refunded);
+
+    CompletedSaleRow {
+        title: slint::format!("Sale #{}", summary.id.0),
+        completed_at: format_timestamp_local(completed_at),
+        summary: slint::format!(
+            "{} · {}",
+            pluralize(summary.goods_lines, "item"),
+            pluralize(summary.load_lines, "load")
+        ),
+        total: summary.total.to_string().into(),
+        status_text: status_text.into(),
+        status_tone,
+    }
+}
+
+pub fn to_sale_detail_goods_row(
+    product: Option<&Product>,
+    product_id: ProductId,
+    sold_qty: u32,
+    unit_price: PriceCents,
+    refunded_qty: u32,
+) -> SaleDetailGoodsRow {
+    SaleDetailGoodsRow {
+        name: product.map_or_else(
+            || slint::format!("Product #{}", product_id.0),
+            |p| p.name.as_str().into(),
+        ),
+        subtitle: product.map(format_subtitle).unwrap_or_default(),
+        qty_price: slint::format!("{sold_qty} × {unit_price}"),
+        line_total: unit_price
+            .checked_mul(sold_qty)
+            .map_or_else(|| "—".into(), |t| t.to_string().into()),
+        refunded_pill: if refunded_qty > 0 {
+            slint::format!("Refunded {refunded_qty} of {sold_qty}")
+        } else {
+            SharedString::new()
+        },
+    }
+}
+
+pub fn to_sale_detail_load_row(
+    line: &ELoadLine,
+    promos: &HashMap<PromoId, Promo>,
+) -> SaleDetailLoadRow {
+    let description: SharedString = match line.kind {
+        LoadKind::Regular { amount } => slint::format!("Regular {amount}"),
+        LoadKind::Promo(promo_id) => match promos.get(&promo_id) {
+            Some(promo) => slint::format!("Promo {}", promo.code),
+            None => slint::format!("Promo #{}", promo_id.0),
+        },
+    };
+
+    let (status_text, status_tone, price, recipient): (&str, BadgeTone, SharedString, SharedString) =
+        match &line.status {
+            LoadStatus::Pending => (
+                "PENDING",
+                BadgeTone::Warn,
+                line.price.to_string().into(),
+                line.recipient.as_str().into(),
+            ),
+            LoadStatus::Sent { reference, .. } => (
+                "SENT",
+                BadgeTone::Good,
+                line.price.to_string().into(),
+                match reference {
+                    Some(r) => slint::format!("{} · Ref {r}", line.recipient.as_str()),
+                    None => line.recipient.as_str().into(),
+                },
+            ),
+            LoadStatus::Failed { .. } => (
+                "FAILED",
+                BadgeTone::Muted,
+                slint::format!("{} (failed)", PriceCents::ZERO),
+                line.recipient.as_str().into(),
+            ),
+        };
+
+    SaleDetailLoadRow {
+        brand_label: load_brand_label(line.brand).into(),
+        description,
+        recipient,
+        price,
+        status_text: status_text.into(),
+        status_tone,
+    }
+}
+
+pub fn to_sale_refund_history_row(
+    refund: &Refund,
+    products: &HashMap<ProductId, Product>,
+) -> SaleRefundHistoryRow {
+    let items = refund
+        .lines
+        .iter()
+        .map(|line| {
+            let name = products.get(&line.product_id).map_or_else(
+                || format!("Product #{}", line.product_id.0),
+                |p| p.name.clone(),
+            );
+            format!("{name} × {}", line.qty)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    SaleRefundHistoryRow {
+        header: slint::format!(
+            "Refund #{} · {}",
+            refund.id,
+            format_timestamp_local(refund.created_at)
+        ),
+        amount: try_compute_refund_total(&refund.lines)
+            .map_or_else(|| "—".into(), |t| t.to_string().into()),
+        items: items.into(),
+        reason: refund.reason.as_str().into(),
+    }
+}
+
+pub fn parse_refund_qty_input(raw: &str, max_remaining: u32) -> Result<u32, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+
+    let not_whole = || "Refund quantity must be a whole number.".to_owned();
+    if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(not_whole());
+    }
+
+    let qty: u32 = trimmed.parse().map_err(|_| not_whole())?;
+    if qty > max_remaining {
+        return Err(format!(
+            "Cannot refund more than {max_remaining} remaining unit(s)."
+        ));
+    }
+
+    Ok(qty)
+}
+
+fn pluralize(count: u32, noun: &str) -> String {
+    if count == 1 {
+        format!("{count} {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
 }
 
 #[cfg(test)]
@@ -1311,5 +1500,230 @@ mod tests {
             format_eload_markup_sample(pct("2")),
             "₱50.00 → ₱51.00 · ₱100.00 → ₱102.00"
         );
+    }
+}
+
+#[cfg(test)]
+mod sales_tests {
+    use chrono::TimeZone;
+    use pharmacia_core::model::{
+        ELoadLineId, LoadKind, MarkupRate, PromoId, RefundId, RefundLine, SaleId,
+    };
+
+    use super::*;
+
+    fn cents(s: &str) -> PriceCents {
+        PriceCents::try_from(s).unwrap()
+    }
+
+    fn ts(day: u32, hour: u32, min: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, day, hour, min, 0).unwrap()
+    }
+
+    fn product(id: i64, name: &str) -> Product {
+        Product {
+            id: ProductId(id),
+            name: name.into(),
+            category: Category::Medicine(Drug {
+                brand_name: Some("Biogesic".into()),
+                strength: "500 mg".into(),
+            }),
+            size: Some("10s".into()),
+            markup: MarkupRate::try_from("25").unwrap(),
+            price_override: None,
+            status: ProductStatus::Active,
+        }
+    }
+
+    fn summary(goods: &str, total: &str, refunded: &str, goods_lines: u32, load_lines: u32) -> SaleSummary {
+        SaleSummary {
+            id: SaleId(14),
+            created_at: ts(3, 10, 0),
+            status: SaleStatus::Completed {
+                completed_at: ts(3, 10, 42),
+            },
+            goods_total: cents(goods),
+            total: cents(total),
+            refunded: cents(refunded),
+            goods_lines,
+            load_lines,
+            pending_loads: 0,
+        }
+    }
+
+    #[test]
+    fn sale_refund_badge_marks_mixed_goods_and_eload_sale_refunded_when_all_goods_returned() {
+        assert_eq!(
+            sale_refund_badge(cents("10.00"), cents("10.00")),
+            ("Refunded", BadgeTone::Neutral)
+        );
+        assert_eq!(
+            sale_refund_badge(cents("10.00"), cents("5.00")),
+            ("Partial Refund", BadgeTone::Warn)
+        );
+        assert_eq!(
+            sale_refund_badge(PriceCents::ZERO, PriceCents::ZERO),
+            ("Completed", BadgeTone::Good)
+        );
+        assert_eq!(
+            sale_refund_badge(cents("10.00"), PriceCents::ZERO),
+            ("Completed", BadgeTone::Good)
+        );
+
+        assert_eq!(sales_date_filter_from_index(0), SalesDateFilter::Today);
+        assert_eq!(sales_date_filter_from_index(1), SalesDateFilter::Last7Days);
+        assert_eq!(sales_date_filter_from_index(2), SalesDateFilter::All);
+        assert_eq!(sales_date_filter_from_index(99), SalesDateFilter::All);
+
+        // Mixed sale: goods 10.00 fully refunded, 52.00 sent load keeps total at 62.00
+        let row = to_completed_sale_row(&summary("10.00", "62.00", "10.00", 1, 1));
+        assert_eq!(row.title.as_str(), "Sale #14");
+        assert_eq!(row.completed_at.as_str(), "2026-12-03 10:42");
+        assert_eq!(row.summary.as_str(), "1 item · 1 load");
+        assert_eq!(row.total.as_str(), "₱62.00");
+        assert_eq!(row.status_text.as_str(), "Refunded");
+        assert_eq!(row.status_tone, BadgeTone::Neutral);
+
+        let plural = to_completed_sale_row(&summary("30.00", "81.00", "0.00", 2, 2));
+        assert_eq!(plural.summary.as_str(), "2 items · 2 loads");
+        assert_eq!(plural.status_text.as_str(), "Completed");
+    }
+
+    #[test]
+    fn parse_refund_qty_input_accepts_zero_to_remaining_and_rejects_non_digits_or_excess() {
+        assert_eq!(parse_refund_qty_input("", 3), Ok(0));
+        assert_eq!(parse_refund_qty_input("  ", 3), Ok(0));
+        assert_eq!(parse_refund_qty_input("0", 3), Ok(0));
+        assert_eq!(parse_refund_qty_input(" 3 ", 3), Ok(3));
+
+        for bad in ["abc", "-1", "1.5", "99999999999"] {
+            assert_eq!(
+                parse_refund_qty_input(bad, 3),
+                Err("Refund quantity must be a whole number.".to_owned()),
+                "input {bad}"
+            );
+        }
+
+        assert_eq!(
+            parse_refund_qty_input("4", 3),
+            Err("Cannot refund more than 3 remaining unit(s).".to_owned())
+        );
+    }
+
+    #[test]
+    fn detail_goods_load_and_refund_history_rows_format_counts_totals_and_fallbacks() {
+        let para = product(1, "Paracetamol");
+
+        let known = to_sale_detail_goods_row(Some(&para), ProductId(1), 5, cents("5.00"), 0);
+        assert_eq!(known.name.as_str(), "Paracetamol");
+        assert_eq!(known.subtitle.as_str(), "Biogesic · 500 mg · 10s");
+        assert_eq!(known.qty_price.as_str(), "5 × ₱5.00");
+        assert_eq!(known.line_total.as_str(), "₱25.00");
+        assert_eq!(known.refunded_pill.as_str(), "");
+
+        let missing = to_sale_detail_goods_row(None, ProductId(9), 5, cents("5.00"), 2);
+        assert_eq!(missing.name.as_str(), "Product #9");
+        assert_eq!(missing.subtitle.as_str(), "");
+        assert_eq!(missing.refunded_pill.as_str(), "Refunded 2 of 5");
+
+        let mut promos: HashMap<PromoId, Promo> = HashMap::new();
+        promos.insert(
+            PromoId(7),
+            Promo {
+                id: PromoId(7),
+                brand: LoadBrand::Smart,
+                code: "GIGA50".into(),
+                description: None,
+                load_amount: cents("50.00"),
+                price: cents("53.00"),
+                status: ProductStatus::Active,
+            },
+        );
+        let phone = PhoneNumber::parse("09181234567").unwrap();
+
+        let sent_promo = to_sale_detail_load_row(
+            &ELoadLine {
+                id: ELoadLineId::FIRST,
+                brand: LoadBrand::Smart,
+                kind: LoadKind::Promo(PromoId(7)),
+                recipient: phone.clone(),
+                price: cents("53.00"),
+                status: LoadStatus::Sent {
+                    at: ts(3, 10, 30),
+                    reference: Some("REF1".into()),
+                },
+            },
+            &promos,
+        );
+        assert_eq!(sent_promo.brand_label.as_str(), "Smart");
+        assert_eq!(sent_promo.description.as_str(), "Promo GIGA50");
+        assert_eq!(sent_promo.recipient.as_str(), "09181234567 · Ref REF1");
+        assert_eq!(sent_promo.price.as_str(), "₱53.00");
+        assert_eq!(sent_promo.status_text.as_str(), "SENT");
+        assert_eq!(sent_promo.status_tone, BadgeTone::Good);
+
+        let sent_regular = to_sale_detail_load_row(
+            &ELoadLine {
+                id: ELoadLineId::FIRST,
+                brand: LoadBrand::Globe,
+                kind: LoadKind::Regular {
+                    amount: cents("50.00"),
+                },
+                recipient: phone.clone(),
+                price: cents("52.00"),
+                status: LoadStatus::Sent {
+                    at: ts(3, 10, 30),
+                    reference: None,
+                },
+            },
+            &promos,
+        );
+        assert_eq!(sent_regular.description.as_str(), "Regular ₱50.00");
+        assert_eq!(sent_regular.recipient.as_str(), "09181234567");
+
+        let failed = to_sale_detail_load_row(
+            &ELoadLine {
+                id: ELoadLineId::FIRST,
+                brand: LoadBrand::Tnt,
+                kind: LoadKind::Promo(PromoId(99)),
+                recipient: phone,
+                price: cents("22.00"),
+                status: LoadStatus::Failed { at: ts(3, 10, 31) },
+            },
+            &promos,
+        );
+        assert_eq!(failed.description.as_str(), "Promo #99");
+        assert_eq!(failed.price.as_str(), "₱0.00 (failed)");
+        assert_eq!(failed.status_text.as_str(), "FAILED");
+        assert_eq!(failed.status_tone, BadgeTone::Muted);
+
+        let mut products: HashMap<ProductId, Product> = HashMap::new();
+        products.insert(ProductId(1), para);
+        products.insert(ProductId(2), product(2, "SkyFlakes"));
+        let history = to_sale_refund_history_row(
+            &Refund {
+                id: RefundId(3),
+                sale_id: SaleId(14),
+                created_at: ts(3, 11, 20),
+                reason: "Bought wrong strength".into(),
+                lines: vec![
+                    RefundLine {
+                        product_id: ProductId(1),
+                        qty: 2,
+                        unit_price: cents("5.00"),
+                    },
+                    RefundLine {
+                        product_id: ProductId(2),
+                        qty: 1,
+                        unit_price: cents("10.00"),
+                    },
+                ],
+            },
+            &products,
+        );
+        assert_eq!(history.header.as_str(), "Refund #3 · 2026-12-03 11:20");
+        assert_eq!(history.amount.as_str(), "₱20.00");
+        assert_eq!(history.items.as_str(), "Paracetamol × 2, SkyFlakes × 1");
+        assert_eq!(history.reason.as_str(), "Bought wrong strength");
     }
 }

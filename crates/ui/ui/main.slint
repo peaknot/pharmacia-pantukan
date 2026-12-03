@@ -29,6 +29,20 @@ import { PosCartPane } from "pos_cart.slint";
 import { AddLoadModal, ResolveLoadModal, HeldSalesModal } from "pos_modals.slint";
 import { ELoadPromoPane, ELoadMarkupPane } from "eload_catalog.slint";
 import { PromoModal } from "eload_modals.slint";
+import {
+    SalesModalKind,
+    CompletedSaleRow,
+    SaleDetailGoodsRow,
+    SaleDetailLoadRow,
+    SaleRefundHistoryRow,
+    RefundDraftRow,
+    SelectedSaleDetail,
+    SalesState,
+    SalesActions,
+} from "sales_globals.slint";
+import { SalesListPane } from "sales_list.slint";
+import { SalesInspectorPane } from "sales_inspector.slint";
+import { RefundModal } from "sales_modals.slint";
 
 export {
     BadgeTone,
@@ -53,10 +67,20 @@ export {
     ELoadPromoRow,
     ELoadState,
     ELoadActions,
+    SalesModalKind,
+    CompletedSaleRow,
+    SaleDetailGoodsRow,
+    SaleDetailLoadRow,
+    SaleRefundHistoryRow,
+    RefundDraftRow,
+    SelectedSaleDetail,
+    SalesState,
+    SalesActions,
 }
 
 export component MainWindow inherits Window {
     title: AppState.screen == AppScreen.pos ? "Pharmacia Pantukan — POS"
+        : AppState.screen == AppScreen.sales ? "Pharmacia Pantukan — Sales"
         : AppState.screen == AppScreen.eload ? "Pharmacia Pantukan — E-Load"
         : "Pharmacia Pantukan — Inventory";
     min-width: 960px;
@@ -67,10 +91,12 @@ export component MainWindow inherits Window {
 
     private property <string> active-banner-text: AppState.screen == AppScreen.pos
         ? PosState.banner-text
+        : AppState.screen == AppScreen.sales ? SalesState.banner-text
         : AppState.screen == AppScreen.eload ? ELoadState.banner-text
         : InventoryState.banner-text;
     private property <BadgeTone> active-banner-tone: AppState.screen == AppScreen.pos
         ? PosState.banner-tone
+        : AppState.screen == AppScreen.sales ? SalesState.banner-tone
         : AppState.screen == AppScreen.eload ? ELoadState.banner-tone
         : InventoryState.banner-tone;
 
@@ -115,6 +141,15 @@ export component MainWindow inherits Window {
                             clicked => {
                                 AppState.screen = AppScreen.pos;
                                 AppActions.select-screen(AppScreen.pos);
+                            }
+                        }
+
+                        sales-tab := NavTab {
+                            label: "Sales";
+                            active: AppState.screen == AppScreen.sales;
+                            clicked => {
+                                AppState.screen = AppScreen.sales;
+                                AppActions.select-screen(AppScreen.sales);
                             }
                         }
 
@@ -202,6 +237,19 @@ export component MainWindow inherits Window {
             PosCartPane { }
         }
 
+        if AppState.screen == AppScreen.sales : HorizontalLayout {
+            vertical-stretch: 1;
+
+            SalesListPane { horizontal-stretch: 1; }
+
+            Rectangle {
+                width: 1px;
+                background: Theme.border;
+            }
+
+            SalesInspectorPane { }
+        }
+
         if AppState.screen == AppScreen.inventory : HorizontalLayout {
             vertical-stretch: 1;
 
@@ -247,6 +295,8 @@ export component MainWindow inherits Window {
                 Text {
                     text: AppState.screen == AppScreen.pos
                         ? "\{PosState.product-count} active products · \{PosState.held-count} held"
+                        : AppState.screen == AppScreen.sales
+                        ? "\{SalesState.sale-count} completed sales shown"
                         : AppState.screen == AppScreen.eload
                         ? "\{ELoadState.promo-count} promos shown · Smart/TNT \{ELoadState.smart-markup-display} · Globe/TM \{ELoadState.globe-markup-display}"
                         : "\{InventoryState.product-count} products shown";
@@ -277,6 +327,8 @@ export component MainWindow inherits Window {
                             clicked => {
                                 if (AppState.screen == AppScreen.pos) {
                                     PosActions.dismiss-banner();
+                                } else if (AppState.screen == AppScreen.sales) {
+                                    SalesActions.dismiss-banner();
                                 } else if (AppState.screen == AppScreen.eload) {
                                     ELoadActions.dismiss-banner();
                                 } else {
@@ -326,6 +378,13 @@ export component MainWindow inherits Window {
     }
 
     if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.held-sales : HeldSalesModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.sales && SalesState.modal == SalesModalKind.refund : RefundModal {
         x: 0;
         y: 0;
         width: root.width;
