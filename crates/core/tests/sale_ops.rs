@@ -9,10 +9,10 @@ use pharmacia_core::db::sql_types::category_to_sql;
 use pharmacia_core::logic::sale::SaleError;
 use pharmacia_core::logic::stock::StockError;
 use pharmacia_core::model::{
-    BatchId, Category, ELoadLine, ELoadLineId, GoodsLine, LoadBrand, LoadKind, LoadOutcome,
-    LoadStatus, MarkupRate, Network, NewELoadLine, PhoneNumber, PriceCents, ProductId,
-    ProductStatus, PromoId, Sale, SaleFilter, SaleId, SaleStatus, SaleStatusKind, SaleSummary,
-    SortDir,
+    BatchId, Category, Drug, ELoadLine, ELoadLineId, GoodsLine, LoadBrand, LoadKind, LoadOutcome,
+    LoadStatus, MarkupRate, Network, NewELoadLine, NewStockBatch, PhoneNumber, PriceCents,
+    ProductId, ProductStatus, PromoId, Sale, SaleFilter, SaleId, SaleStatus, SaleStatusKind,
+    SaleSummary, SortDir,
 };
 use rusqlite::{Connection, params};
 
@@ -257,7 +257,9 @@ fn list_sales_default_sorts_newest_first_with_totals_and_counts() {
                 id: s3,
                 created_at: t3,
                 status: SaleStatus::New,
+                goods_total: PriceCents::ZERO,
                 total: PriceCents::ZERO,
+                refunded: PriceCents::ZERO,
                 goods_lines: 0,
                 load_lines: 0,
                 pending_loads: 0,
@@ -266,7 +268,9 @@ fn list_sales_default_sorts_newest_first_with_totals_and_counts() {
                 id: s2,
                 created_at: t2,
                 status: SaleStatus::Paused,
+                goods_total: PriceCents::ZERO,
                 total: cents("52.00"),
+                refunded: PriceCents::ZERO,
                 goods_lines: 0,
                 load_lines: 1,
                 pending_loads: 1,
@@ -275,7 +279,9 @@ fn list_sales_default_sorts_newest_first_with_totals_and_counts() {
                 id: s1,
                 created_at: t1,
                 status: SaleStatus::Completed { completed_at: t2 },
+                goods_total: cents("30.00"),
                 total: cents("81.00"),
+                refunded: PriceCents::ZERO,
                 goods_lines: 1,
                 load_lines: 2,
                 pending_loads: 0,
@@ -1686,4 +1692,257 @@ fn get_sale_works_inside_transaction_and_reads_consistent_wal_snapshot() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(format!("{}-wal", path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+}
+
+#[test]
+fn complete_sale_records_fefo_batch_deductions_in_goods_line_batch() {
+    use pharmacia_core::db::operations::product::receive_stock_batch;
+
+    let mut conn = open_in_memory().unwrap();
+    let p1 = seed_product(
+        &conn,
+        "Paracetamol",
+        pct("25"),
+        None,
+        &Category::Medicine(Drug {
+            brand_name: Some("Biogesic".into()),
+            strength: "500 mg".into(),
+        }),
+        ProductStatus::Active,
+    );
+
+    let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    let t_recv = ts(2026, 12, 1, 8, 0, 0);
+    let b1 = receive_stock_batch(
+        &mut conn,
+        NewStockBatch {
+            product_id: p1,
+            qty_received: 3,
+            total_cost: cents("12.00"),
+            expiry: Some(NaiveDate::from_ymd_opt(2027, 1, 10).unwrap()),
+            received_at: t_recv,
+        },
+    )
+    .unwrap();
+    let b2 = receive_stock_batch(
+        &mut conn,
+        NewStockBatch {
+            product_id: p1,
+            qty_received: 5,
+            total_cost: cents("20.00"),
+            expiry: Some(NaiveDate::from_ymd_opt(2027, 6, 10).unwrap()),
+            received_at: t_recv,
+        },
+    )
+    .unwrap();
+
+    let s1 = create_sale(&mut conn, ts(2026, 12, 1, 9, 0, 0)).unwrap();
+    add_goods(&mut conn, s1.id, p1, 5, today).unwrap();
+    complete_sale(&mut conn, s1.id, ts(2026, 12, 1, 9, 5, 0), today).unwrap();
+
+    let rows: Vec<(ProductId, BatchId, u32)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT product_id, batch_id, qty
+                 FROM goods_line_batch
+                 WHERE sale_id = ?1
+                 ORDER BY batch_id ASC",
+            )
+            .unwrap();
+        stmt.query_map(params![s1.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(rows, vec![(p1, b1.id, 3), (p1, b2.id, 2)]);
+
+    // E-load-only sale records zero goods_line_batch rows
+    let s_load = create_sale(&mut conn, ts(2026, 12, 1, 9, 10, 0)).unwrap();
+    add_load(
+        &mut conn,
+        s_load.id,
+        NewELoadLine {
+            brand: LoadBrand::Smart,
+            kind: LoadKind::Regular {
+                amount: cents("50.00"),
+            },
+            recipient: PhoneNumber::parse("09181234567").unwrap(),
+        },
+    )
+    .unwrap();
+    resolve_load(
+        &mut conn,
+        s_load.id,
+        line_id(1),
+        LoadOutcome::Sent {
+            reference: Some("REF1".into()),
+        },
+        ts(2026, 12, 1, 9, 11, 0),
+    )
+    .unwrap();
+    complete_sale(&mut conn, s_load.id, ts(2026, 12, 1, 9, 12, 0), today).unwrap();
+
+    let load_batch_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM goods_line_batch WHERE sale_id = ?1",
+            params![s_load.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(load_batch_count, 0);
+}
+
+#[test]
+fn list_sales_query_matches_hash_id_bare_digits_product_tokens_and_escapes_wildcards() {
+    use pharmacia_core::db::operations::product::receive_stock_batch;
+
+    let mut conn = open_in_memory().unwrap();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    let t_recv = ts(2026, 12, 1, 8, 0, 0);
+
+    let p_biogesic_500 = seed_product(
+        &conn,
+        "Paracetamol",
+        pct("25"),
+        None,
+        &Category::Medicine(Drug {
+            brand_name: Some("Biogesic".into()),
+            strength: "500 mg".into(),
+        }),
+        ProductStatus::Active,
+    );
+    let p_biogesic_250 = seed_product(
+        &conn,
+        "Paracetamol",
+        pct("25"),
+        None,
+        &Category::Medicine(Drug {
+            brand_name: Some("Biogesic".into()),
+            strength: "250 mg".into(),
+        }),
+        ProductStatus::Active,
+    );
+    let p_ascorbic_500 = seed_product(
+        &conn,
+        "Ascorbic Acid",
+        pct("25"),
+        None,
+        &Category::Medicine(Drug {
+            brand_name: None,
+            strength: "500 mg".into(),
+        }),
+        ProductStatus::Active,
+    );
+    let p_promo_pack = seed_product(
+        &conn,
+        "Promo 50% Pack",
+        pct("25"),
+        None,
+        &Category::Misc,
+        ProductStatus::Active,
+    );
+    let p_water = seed_product(
+        &conn,
+        "Mineral Water",
+        pct("25"),
+        None,
+        &Category::Beverage,
+        ProductStatus::Active,
+    );
+
+    for pid in [
+        p_biogesic_500,
+        p_biogesic_250,
+        p_ascorbic_500,
+        p_promo_pack,
+        p_water,
+    ] {
+        receive_stock_batch(
+            &mut conn,
+            NewStockBatch {
+                product_id: pid,
+                qty_received: 10,
+                total_cost: cents("40.00"),
+                expiry: None,
+                received_at: t_recv,
+            },
+        )
+        .unwrap();
+    }
+
+    let s_biogesic = create_sale(&mut conn, ts(2026, 12, 1, 9, 0, 0)).unwrap();
+    add_goods(&mut conn, s_biogesic.id, p_biogesic_500, 1, today).unwrap();
+    complete_sale(&mut conn, s_biogesic.id, ts(2026, 12, 1, 9, 1, 0), today).unwrap();
+
+    let s_ascorbic = create_sale(&mut conn, ts(2026, 12, 1, 9, 2, 0)).unwrap();
+    add_goods(&mut conn, s_ascorbic.id, p_ascorbic_500, 1, today).unwrap();
+    complete_sale(&mut conn, s_ascorbic.id, ts(2026, 12, 1, 9, 3, 0), today).unwrap();
+
+    // Mixed sale with Biogesic 250 mg + Ascorbic 500 mg (must NOT match single-product "Biogesic 500")
+    let s_split_tokens = create_sale(&mut conn, ts(2026, 12, 1, 9, 4, 0)).unwrap();
+    add_goods(&mut conn, s_split_tokens.id, p_biogesic_250, 1, today).unwrap();
+    add_goods(&mut conn, s_split_tokens.id, p_ascorbic_500, 1, today).unwrap();
+    complete_sale(&mut conn, s_split_tokens.id, ts(2026, 12, 1, 9, 5, 0), today).unwrap();
+
+    let s_wildcard = create_sale(&mut conn, ts(2026, 12, 1, 9, 6, 0)).unwrap();
+    add_goods(&mut conn, s_wildcard.id, p_promo_pack, 1, today).unwrap();
+    complete_sale(&mut conn, s_wildcard.id, ts(2026, 12, 1, 9, 7, 0), today).unwrap();
+
+    // Explicit Sale #500 with no "500" in product fields
+    conn.execute(
+        "INSERT INTO sale (id, created_at, status, closed_at) VALUES (500, ?1, 'ongoing', NULL)",
+        params![ts(2026, 12, 1, 9, 8, 0)],
+    )
+    .unwrap();
+    let s_500 = SaleId(500);
+    add_goods(&mut conn, s_500, p_water, 1, today).unwrap();
+    complete_sale(&mut conn, s_500, ts(2026, 12, 1, 9, 9, 0), today).unwrap();
+
+    let ids_for = |q: Option<&str>| -> Vec<SaleId> {
+        list_sales(
+            &conn,
+            &SaleFilter {
+                statuses: Some(vec![SaleStatusKind::Completed]),
+                query: q.map(str::to_owned),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect()
+    };
+
+    // #<id> matches exact sale only
+    assert_eq!(ids_for(Some(&format!("#{}", s_biogesic.id.0))), vec![s_biogesic.id]);
+    assert_eq!(ids_for(Some("#500")), vec![s_500]);
+
+    // Invalid #<...> queries return empty cleanly
+    for bad in ["#", "#0", "#-1", "#abc"] {
+        assert!(ids_for(Some(bad)).is_empty(), "expected empty for {bad}");
+    }
+
+    // Bare "500" matches both Sale #500 and "500 mg" medicine sales
+    assert_eq!(
+        ids_for(Some("500")),
+        vec![s_500, s_split_tokens.id, s_ascorbic.id, s_biogesic.id]
+    );
+
+    // Multi-token product query matches only a single product line containing all tokens
+    assert_eq!(ids_for(Some("Biogesic 500")), vec![s_biogesic.id]);
+
+    // Wildcards are escaped
+    assert_eq!(ids_for(Some("50%")), vec![s_wildcard.id]);
+
+    // Blank query behaves as unfiltered
+    assert_eq!(
+        ids_for(Some("   ")),
+        vec![
+            s_500,
+            s_wildcard.id,
+            s_split_tokens.id,
+            s_ascorbic.id,
+            s_biogesic.id
+        ]
+    );
 }
