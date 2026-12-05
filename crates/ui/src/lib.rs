@@ -13,3 +13,4 @@ pub mod eload;
 pub mod format;
 pub mod inventory;
 pub mod pos;
+pub mod sales;

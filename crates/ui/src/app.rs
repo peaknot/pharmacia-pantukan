@@ -3,17 +3,19 @@ use std::rc::Rc;
 
 use pharmacia_core::db::DbError;
 use pharmacia_core::model::Network;
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 
 use crate::eload::ELoadController;
 use crate::format::{ProductFormValues, PromoFormValues};
 use crate::inventory::InventoryController;
 use crate::pos::PosController;
+use crate::sales::SalesController;
 use crate::{
     AppActions, AppScreen, AppState, BadgeTone, BatchRow, CartGoodsRow, CartLoadRow,
-    ELoadActions, ELoadModalKind, ELoadPromoRow, ELoadState, HeldSaleRow, InventoryActions,
-    InventoryState, MainWindow, ModalKind, PosActions, PosModalKind, PosProductRow, PosState,
-    ProductRow, PromoOptionRow, SalesModalKind, SalesState,
+    CompletedSaleRow, ELoadActions, ELoadModalKind, ELoadPromoRow, ELoadState, HeldSaleRow,
+    InventoryActions, InventoryState, MainWindow, ModalKind, PosActions, PosModalKind,
+    PosProductRow, PosState, ProductRow, PromoOptionRow, RefundDraftRow, SaleDetailGoodsRow,
+    SaleDetailLoadRow, SaleRefundHistoryRow, SalesActions, SalesModalKind, SalesState,
 };
 
 struct InventoryModels {
@@ -62,9 +64,31 @@ impl ELoadModels {
     }
 }
 
+struct SalesModels {
+    sales: Rc<VecModel<CompletedSaleRow>>,
+    detail_goods: Rc<VecModel<SaleDetailGoodsRow>>,
+    detail_loads: Rc<VecModel<SaleDetailLoadRow>>,
+    detail_refunds: Rc<VecModel<SaleRefundHistoryRow>>,
+    refund_rows: Rc<VecModel<RefundDraftRow>>,
+}
+
+impl SalesModels {
+    fn new() -> Self {
+        Self {
+            sales: Rc::new(VecModel::default()),
+            detail_goods: Rc::new(VecModel::default()),
+            detail_loads: Rc::new(VecModel::default()),
+            detail_refunds: Rc::new(VecModel::default()),
+            refund_rows: Rc::new(VecModel::default()),
+        }
+    }
+}
+
 struct AppContext {
     pos_ctrl: Rc<RefCell<PosController>>,
     pos_models: Rc<PosModels>,
+    sales_ctrl: Rc<RefCell<SalesController>>,
+    sales_models: Rc<SalesModels>,
     inv_ctrl: Rc<RefCell<InventoryController>>,
     inv_models: Rc<InventoryModels>,
     eload_ctrl: Rc<RefCell<ELoadController>>,
@@ -75,13 +99,16 @@ struct AppContext {
 pub fn bind(
     ui: &MainWindow,
     pos_controller: PosController,
+    sales_controller: SalesController,
     inventory_controller: InventoryController,
     eload_controller: ELoadController,
 ) {
     let pos_ctrl = Rc::new(RefCell::new(pos_controller));
+    let sales_ctrl = Rc::new(RefCell::new(sales_controller));
     let inv_ctrl = Rc::new(RefCell::new(inventory_controller));
     let eload_ctrl = Rc::new(RefCell::new(eload_controller));
     let pos_models = Rc::new(PosModels::new());
+    let sales_models = Rc::new(SalesModels::new());
     let inv_models = Rc::new(InventoryModels::new());
     let eload_models = Rc::new(ELoadModels::new());
     let resolve_row = Rc::new(Cell::new(None));
@@ -122,11 +149,28 @@ pub fn bind(
         sync_eload_markup_inputs(ui, &c);
     }
 
+    {
+        let state = ui.global::<SalesState>();
+        state.set_sales(ModelRc::from(sales_models.sales.clone()));
+        state.set_detail_goods(ModelRc::from(sales_models.detail_goods.clone()));
+        state.set_detail_loads(ModelRc::from(sales_models.detail_loads.clone()));
+        state.set_detail_refunds(ModelRc::from(sales_models.detail_refunds.clone()));
+        state.set_refund_rows(ModelRc::from(sales_models.refund_rows.clone()));
+        let c = sales_ctrl.borrow();
+        state.set_search_query(c.query().into());
+        state.set_date_filter_index(c.date_filter_index());
+        state.set_refund_reason(SharedString::new());
+        state.set_form_error(SharedString::new());
+        sync_sales_ui(ui, &c, &sales_models);
+    }
+
     bind_app_actions(
         ui,
         AppContext {
             pos_ctrl: pos_ctrl.clone(),
             pos_models: pos_models.clone(),
+            sales_ctrl: sales_ctrl.clone(),
+            sales_models: sales_models.clone(),
             inv_ctrl: inv_ctrl.clone(),
             inv_models: inv_models.clone(),
             eload_ctrl: eload_ctrl.clone(),
@@ -135,6 +179,15 @@ pub fn bind(
         },
     );
     bind_pos_actions(ui, &pos_ctrl, &pos_models, &resolve_row);
+    bind_sales_actions(
+        ui,
+        &sales_ctrl,
+        &sales_models,
+        &pos_ctrl,
+        &pos_models,
+        &inv_ctrl,
+        &inv_models,
+    );
     bind_inventory_actions(ui, &inv_ctrl, &inv_models);
     bind_eload_actions(ui, &eload_ctrl, &eload_models);
 }
@@ -148,6 +201,7 @@ fn bind_app_actions(ui: &MainWindow, ctx: AppContext) {
         ui.global::<AppState>().set_screen(screen);
 
         ctx.resolve_row.set(None);
+        ctx.sales_ctrl.borrow_mut().cancel_modal();
         ctx.inv_ctrl.borrow_mut().cancel_discard_batch();
         ctx.eload_ctrl.borrow_mut().cancel_modal();
         ui.global::<PosState>().set_modal(PosModalKind::None);
@@ -159,11 +213,18 @@ fn bind_app_actions(ui: &MainWindow, ctx: AppContext) {
         eload_state.set_markup_error(SharedString::new());
         eload_state.set_modal(ELoadModalKind::None);
         let sales_state = ui.global::<SalesState>();
+        sales_state.set_refund_reason(SharedString::new());
         sales_state.set_form_error(SharedString::new());
         sales_state.set_modal(SalesModalKind::None);
 
         match screen {
-            AppScreen::Sales => {}
+            AppScreen::Sales => {
+                let mut c = ctx.sales_ctrl.borrow_mut();
+                match c.refresh() {
+                    Ok(()) => sync_sales_ui(&ui, &c, &ctx.sales_models),
+                    Err(err) => show_sales_error(&ui, &err.to_string()),
+                }
+            }
             AppScreen::Pos => {
                 let mut c = ctx.pos_ctrl.borrow_mut();
                 match c.refresh() {
@@ -1220,4 +1281,253 @@ fn read_promo_form(state: &ELoadState<'_>) -> PromoFormValues {
         price: state.get_form_price(),
         status_index: state.get_form_status_index(),
     }
+}
+
+fn bind_sales_actions(
+    ui: &MainWindow,
+    ctrl: &Rc<RefCell<SalesController>>,
+    models: &Rc<SalesModels>,
+    pos_ctrl: &Rc<RefCell<PosController>>,
+    pos_models: &Rc<PosModels>,
+    inv_ctrl: &Rc<RefCell<InventoryController>>,
+    inv_models: &Rc<InventoryModels>,
+) {
+    let actions = ui.global::<SalesActions>();
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_search_edited(move |text| {
+            run_sales_query(&ui_w, &ctrl, &models, |c| c.set_query(&text));
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_date_filter_changed(move |idx| {
+            run_sales_query(&ui_w, &ctrl, &models, |c| c.set_date_filter_index(idx));
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_clear_filters(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            if let Err(err) = c.clear_filters() {
+                show_sales_error(&ui, &err.to_string());
+                return;
+            }
+            let state = ui.global::<SalesState>();
+            state.set_search_query(SharedString::new());
+            state.set_date_filter_index(c.date_filter_index());
+            sync_sales_ui(&ui, &c, &models);
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_select_sale(move |idx| {
+            run_sales_query(&ui_w, &ctrl, &models, |c| c.select_row(idx));
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_open_refund(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            match c.open_refund_draft() {
+                Ok(()) => {
+                    let state = ui.global::<SalesState>();
+                    state.set_refund_reason(SharedString::new());
+                    state.set_form_error(SharedString::new());
+                    sync_sales_draft(&ui, &c, &models);
+                    state.set_modal(SalesModalKind::Refund);
+                }
+                Err(msg) => show_sales_error(&ui, &msg),
+            }
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_increment_refund_qty(move |idx| {
+            step_sales_draft(&ui_w, &ctrl, &models, idx, SalesController::increment_draft_qty);
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_decrement_refund_qty(move |idx| {
+            step_sales_draft(&ui_w, &ctrl, &models, idx, SalesController::decrement_draft_qty);
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_set_refund_qty(move |idx, val| {
+            let Ok(row) = usize::try_from(idx) else {
+                return;
+            };
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            let result = c.set_draft_qty_text(row, &val);
+            if let Some(updated) = c.draft_row(row) {
+                models.refund_rows.set_row_data(row, updated);
+            }
+            let state = ui.global::<SalesState>();
+            state.set_refund_total_preview(c.refund_total_preview());
+            match result {
+                Ok(()) => state.set_form_error(SharedString::new()),
+                Err(msg) => state.set_form_error(msg.into()),
+            }
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models, pos_ctrl, pos_models, inv_ctrl, inv_models) = (
+            ui.as_weak(),
+            ctrl.clone(),
+            models.clone(),
+            pos_ctrl.clone(),
+            pos_models.clone(),
+            inv_ctrl.clone(),
+            inv_models.clone(),
+        );
+        actions.on_submit_refund(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let state = ui.global::<SalesState>();
+            let reason = state.get_refund_reason().to_string();
+
+            let result = {
+                let mut c = ctrl.borrow_mut();
+                let res = c.submit_refund(&reason);
+                if res.is_ok() {
+                    sync_sales_ui(&ui, &c, &models);
+                }
+                res
+            };
+
+            match result {
+                Ok(banner) => {
+                    state.set_modal(SalesModalKind::None);
+                    state.set_refund_reason(SharedString::new());
+                    state.set_form_error(SharedString::new());
+                    show_sales_banner(&ui, BadgeTone::Good, banner);
+
+                    {
+                        let mut pos = pos_ctrl.borrow_mut();
+                        if let Err(err) = pos.refresh() {
+                            show_sales_error(&ui, &err.to_string());
+                        } else {
+                            sync_pos_ui(&ui, &pos, &pos_models);
+                        }
+                    }
+                    {
+                        let mut inv = inv_ctrl.borrow_mut();
+                        if let Err(err) = inv.refresh() {
+                            show_sales_error(&ui, &err.to_string());
+                        } else {
+                            sync_inventory_ui(&ui, &inv, &inv_models);
+                        }
+                    }
+                }
+                Err(msg) => state.set_form_error(msg.into()),
+            }
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_close_modal(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            c.cancel_modal();
+            sync_sales_draft(&ui, &c, &models);
+            let state = ui.global::<SalesState>();
+            state.set_refund_reason(SharedString::new());
+            state.set_form_error(SharedString::new());
+            state.set_modal(SalesModalKind::None);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        actions.on_dismiss_banner(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            ui.global::<SalesState>().set_banner_text(SharedString::new());
+        });
+    }
+}
+
+fn step_sales_draft(
+    ui_w: &Weak<MainWindow>,
+    ctrl: &RefCell<SalesController>,
+    models: &SalesModels,
+    idx: i32,
+    op: fn(&mut SalesController, usize) -> Result<(), String>,
+) {
+    let Ok(row) = usize::try_from(idx) else {
+        return;
+    };
+    let Some(ui) = ui_w.upgrade() else { return };
+    let mut c = ctrl.borrow_mut();
+    let result = op(&mut c, row);
+    if let Some(updated) = c.draft_row(row) {
+        models.refund_rows.set_row_data(row, updated);
+    }
+    let state = ui.global::<SalesState>();
+    state.set_refund_total_preview(c.refund_total_preview());
+    match result {
+        Ok(()) => state.set_form_error(SharedString::new()),
+        Err(msg) => state.set_form_error(msg.into()),
+    }
+}
+
+fn run_sales_query(
+    ui_w: &Weak<MainWindow>,
+    ctrl: &RefCell<SalesController>,
+    models: &SalesModels,
+    op: impl FnOnce(&mut SalesController) -> Result<(), DbError>,
+) {
+    let Some(ui) = ui_w.upgrade() else { return };
+    let mut c = ctrl.borrow_mut();
+    match op(&mut c) {
+        Ok(()) => sync_sales_ui(&ui, &c, models),
+        Err(err) => show_sales_error(&ui, &err.to_string()),
+    }
+}
+
+fn sync_sales_ui(ui: &MainWindow, ctrl: &SalesController, models: &SalesModels) {
+    let snap = ctrl.snapshot();
+    let count = i32::try_from(snap.sales.len()).unwrap_or(i32::MAX);
+    models.sales.set_vec(snap.sales);
+    models.detail_goods.set_vec(snap.detail_goods);
+    models.detail_loads.set_vec(snap.detail_loads);
+    models.detail_refunds.set_vec(snap.detail_refunds);
+    models.refund_rows.set_vec(snap.refund_rows);
+
+    let state = ui.global::<SalesState>();
+    state.set_sale_count(count);
+    state.set_selected_row(snap.selected_row);
+    state.set_has_active_filters(snap.has_active_filters);
+    state.set_detail(snap.detail);
+    state.set_refund_total_preview(snap.refund_total_preview);
+}
+
+fn sync_sales_draft(ui: &MainWindow, ctrl: &SalesController, models: &SalesModels) {
+    let snap = ctrl.snapshot();
+    models.refund_rows.set_vec(snap.refund_rows);
+    ui.global::<SalesState>()
+        .set_refund_total_preview(snap.refund_total_preview);
+}
+
+fn show_sales_banner(ui: &MainWindow, tone: BadgeTone, text: impl Into<SharedString>) {
+    let state = ui.global::<SalesState>();
+    state.set_banner_tone(tone);
+    state.set_banner_text(text.into());
+}
+
+fn show_sales_error(ui: &MainWindow, message: &str) {
+    show_sales_banner(ui, BadgeTone::Danger, message);
 }
