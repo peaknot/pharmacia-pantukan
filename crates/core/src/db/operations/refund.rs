@@ -1,16 +1,26 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
 use crate::db::DbError;
 use crate::db::operations::sale::read::load_sale;
 use crate::logic;
 use crate::logic::refund::RefundError;
-use crate::model::{
-    GoodsBatchRecord, NewRefund, Refund, RefundId, RefundLine, SaleId,
-};
+use crate::model::{GoodsBatchRecord, NewRefund, Refund, RefundId, RefundLine, SaleId};
+
+struct RefundHeaders {
+    id: RefundId,
+    sale_id: SaleId,
+    created_at: DateTime<Utc>,
+    reason: String,
+}
+
+struct RefundLineMap {
+    id: RefundId,
+    line: RefundLine,
+}
 
 #[derive(Debug, Error)]
 pub enum RefundOpError {
@@ -53,6 +63,7 @@ pub fn create_refund(
         "INSERT INTO refund (sale_id, created_at, reason) VALUES (?1, ?2, ?3)",
         params![planned.sale_id, planned.created_at, &planned.reason],
     )?;
+
     let refund_id = RefundId(tx.last_insert_rowid());
 
     {
@@ -60,6 +71,7 @@ pub fn create_refund(
             "INSERT INTO refund_line (refund_id, product_id, qty, unit_price_cents)
              VALUES (?1, ?2, ?3, ?4)",
         )?;
+
         for line in &planned.lines {
             line_stmt.execute(params![
                 refund_id,
@@ -75,9 +87,10 @@ pub fn create_refund(
             "INSERT INTO refund_line_batch (refund_id, product_id, batch_id, qty)
              VALUES (?1, ?2, ?3, ?4)",
         )?;
-        let mut restock_stmt = tx.prepare(
-            "UPDATE stock_batch SET qty_on_hand = qty_on_hand + ?1 WHERE id = ?2",
-        )?;
+
+        let mut restock_stmt =
+            tx.prepare("UPDATE stock_batch SET qty_on_hand = qty_on_hand + ?1 WHERE id = ?2")?;
+
         for rec in &planned.batch_restorations {
             batch_stmt.execute(params![refund_id, rec.product_id, rec.batch_id, rec.qty])?;
             restock_stmt.execute(params![rec.qty, rec.batch_id])?;
@@ -113,11 +126,10 @@ fn load_refunds_for_sale(conn: &Connection, sale_id: SaleId) -> Result<Vec<Refun
          WHERE sale_id = ?1
          ORDER BY created_at ASC, id ASC",
     )?;
+
     let headers = header_stmt
-        .query_map(params![sale_id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })?
-        .collect::<Result<Vec<(RefundId, SaleId, DateTime<Utc>, String)>, _>>()?;
+        .query_map(params![sale_id], map_refund_headers)?
+        .collect::<Result<Vec<RefundHeaders>, _>>()?;
 
     if headers.is_empty() {
         return Ok(Vec::new());
@@ -130,32 +142,27 @@ fn load_refunds_for_sale(conn: &Connection, sale_id: SaleId) -> Result<Vec<Refun
          WHERE r.sale_id = ?1
          ORDER BY rl.id ASC",
     )?;
+
     let mut lines_by_refund: HashMap<RefundId, Vec<RefundLine>> = HashMap::new();
-    let line_rows = line_stmt.query_map(params![sale_id], |row| {
-        Ok((
-            row.get::<_, RefundId>(0)?,
-            RefundLine {
-                product_id: row.get(1)?,
-                qty: row.get(2)?,
-                unit_price: row.get(3)?,
-            },
-        ))
-    })?;
+    let line_rows = line_stmt.query_map(params![sale_id], map_refund_line_map)?;
+
     for row in line_rows {
-        let (refund_id, line) = row?;
-        lines_by_refund.entry(refund_id).or_default().push(line);
+        let RefundLineMap { id, line } = row?;
+        lines_by_refund.entry(id).or_default().push(line);
     }
 
-    Ok(headers
+    let refunds: Vec<Refund> = headers
         .into_iter()
-        .map(|(id, sale_id, created_at, reason)| Refund {
-            id,
-            sale_id,
-            created_at,
-            reason,
-            lines: lines_by_refund.remove(&id).unwrap_or_default(),
+        .map(|header| Refund {
+            id: header.id,
+            sale_id: header.sale_id,
+            created_at: header.created_at,
+            reason: header.reason,
+            lines: lines_by_refund.remove(&header.id).unwrap_or_default(),
         })
-        .collect())
+        .collect();
+
+    Ok(refunds)
 }
 
 fn load_sold_batches(
@@ -169,14 +176,9 @@ fn load_sold_batches(
          WHERE glb.sale_id = ?1
          ORDER BY b.expiry_date IS NULL ASC, b.expiry_date ASC, b.received_at ASC, b.id ASC",
     )?;
-    stmt.query_map(params![sale_id], |row| {
-        Ok(GoodsBatchRecord {
-            product_id: row.get(0)?,
-            batch_id: row.get(1)?,
-            qty: row.get(2)?,
-        })
-    })?
-    .collect()
+
+    stmt.query_map(params![sale_id], map_goods_record)?
+        .collect()
 }
 
 fn load_restored_batches(
@@ -190,12 +192,35 @@ fn load_restored_batches(
          WHERE r.sale_id = ?1
          ORDER BY r.id ASC, rlb.batch_id ASC",
     )?;
-    stmt.query_map(params![sale_id], |row| {
-        Ok(GoodsBatchRecord {
-            product_id: row.get(0)?,
-            batch_id: row.get(1)?,
+
+    stmt.query_map(params![sale_id], map_goods_record)?
+        .collect()
+}
+
+fn map_refund_headers(row: &Row<'_>) -> rusqlite::Result<RefundHeaders> {
+    Ok(RefundHeaders {
+        id: row.get(0)?,
+        sale_id: row.get(1)?,
+        created_at: row.get(2)?,
+        reason: row.get(3)?,
+    })
+}
+
+fn map_refund_line_map(row: &Row<'_>) -> rusqlite::Result<RefundLineMap> {
+    Ok(RefundLineMap {
+        id: row.get(0)?,
+        line: RefundLine {
+            product_id: row.get(1)?,
             qty: row.get(2)?,
-        })
-    })?
-    .collect()
+            unit_price: row.get(3)?,
+        },
+    })
+}
+
+fn map_goods_record(row: &Row<'_>) -> rusqlite::Result<GoodsBatchRecord> {
+    Ok(GoodsBatchRecord {
+        product_id: row.get(0)?,
+        batch_id: row.get(1)?,
+        qty: row.get(2)?,
+    })
 }
