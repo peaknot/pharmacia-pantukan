@@ -601,6 +601,26 @@ fn eload_checks() {
         )
         .is_err()
     );
+
+    // Promo load_amount_cents <= 0
+    assert!(
+        conn.execute(
+            "INSERT INTO eload_promo (brand, code, load_amount_cents)
+             VALUES ('globe', 'ZERO50', 0)",
+            [],
+        )
+        .is_err()
+    );
+
+    // Blank promo code
+    assert!(
+        conn.execute(
+            "INSERT INTO eload_promo (brand, code, load_amount_cents)
+             VALUES ('globe', '   ', 5000)",
+            [],
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -612,8 +632,8 @@ fn triggers() {
 
     // Globe promo on a Smart line -> rejected
     conn.execute(
-        "INSERT INTO eload_promo (brand, code, load_amount_cents, price_cents)
-         VALUES ('globe', 'GOSURF50', 5000, 5200)",
+        "INSERT INTO eload_promo (brand, code, load_amount_cents)
+         VALUES ('globe', 'GOSURF50', 5000)",
         [],
     )
     .unwrap();

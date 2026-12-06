@@ -62,13 +62,12 @@ fn seed_promo(
     brand: LoadBrand,
     code: &str,
     load_amount: PriceCents,
-    price: PriceCents,
     status: ProductStatus,
 ) -> PromoId {
     conn.execute(
-        "INSERT INTO eload_promo (brand, code, load_amount_cents, price_cents, status)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![brand, code, load_amount, price, status],
+        "INSERT INTO eload_promo (brand, code, load_amount_cents, status)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![brand, code, load_amount, status],
     )
     .unwrap();
     PromoId(conn.last_insert_rowid())
@@ -114,7 +113,6 @@ fn get_sale_returns_none_and_full_sale_in_insertion_order() {
         LoadBrand::Globe,
         "GO50",
         cents("50.00"),
-        cents("52.00"),
         ProductStatus::Active,
     );
 
@@ -791,12 +789,16 @@ fn add_load_regular_computes_network_markup_and_snapshots_amount() {
 #[test]
 fn add_load_promo_snapshots_catalog_and_rejects_missing_inactive_or_brand_mismatch() {
     let mut conn = open_in_memory().unwrap();
+    conn.execute(
+        "UPDATE eload_markup SET rate_bp = 600 WHERE network = 'globe'",
+        [],
+    )
+    .unwrap();
     let active_promo = seed_promo(
         &conn,
         LoadBrand::Globe,
         "GO50",
         cents("49.00"),
-        cents("52.00"),
         ProductStatus::Active,
     );
     let inactive_promo = seed_promo(
@@ -804,7 +806,6 @@ fn add_load_promo_snapshots_catalog_and_rejects_missing_inactive_or_brand_mismat
         LoadBrand::Globe,
         "OLD50",
         cents("49.00"),
-        cents("52.00"),
         ProductStatus::Inactive,
     );
     let phone = PhoneNumber::parse("09171234567").unwrap();
