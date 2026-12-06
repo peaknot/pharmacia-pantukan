@@ -4,7 +4,7 @@ use crate::model::{LoadBrand, MarkupRate, Network, NetworkMarkup, NewPromo, Pric
 
 use super::pricing;
 
-// E-load regular markup is capped at 100.00% (10_000 bp), matching eload_markup CHECK.
+// E-load markup is capped at 100.00% (10_000 bp), matching eload_markup CHECK.
 pub const MAX_MARKUP_BP: u32 = 10_000;
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -17,11 +17,6 @@ pub enum ELoadError {
     BlankPromoDescription,
     #[error("promo load amount must be greater than zero")]
     ZeroLoadAmount,
-    #[error("promo price {price} cannot be less than load amount {load_amount}")]
-    PriceBelowLoadAmount {
-        price: PriceCents,
-        load_amount: PriceCents,
-    },
 }
 
 pub fn validate_markup(rate: MarkupRate) -> Result<MarkupRate, ELoadError> {
@@ -40,13 +35,6 @@ pub fn validate_new_promo(mut promo: NewPromo) -> Result<NewPromo, ELoadError> {
         return Err(ELoadError::ZeroLoadAmount);
     }
 
-    if promo.price < promo.load_amount {
-        return Err(ELoadError::PriceBelowLoadAmount {
-            price: promo.price,
-            load_amount: promo.load_amount,
-        });
-    }
-
     Ok(promo)
 }
 
@@ -56,7 +44,6 @@ pub fn validate_promo(promo: Promo) -> Result<Promo, ELoadError> {
         code: promo.code,
         description: promo.description,
         load_amount: promo.load_amount,
-        price: promo.price,
         status: promo.status,
     })?;
 
@@ -66,7 +53,6 @@ pub fn validate_promo(promo: Promo) -> Result<Promo, ELoadError> {
         code: valid.code,
         description: valid.description,
         load_amount: valid.load_amount,
-        price: valid.price,
         status: valid.status,
     })
 }
@@ -102,10 +88,14 @@ pub fn network_of(brand: LoadBrand) -> Network {
     }
 }
 
-pub fn checked_regular_load_price(
-    rate: MarkupRate,
-    load_amount: PriceCents,
-) -> Option<PriceCents> {
+pub fn brands_of(network: Network) -> [LoadBrand; 2] {
+    match network {
+        Network::Smart => [LoadBrand::Smart, LoadBrand::Tnt],
+        Network::Globe => [LoadBrand::Globe, LoadBrand::Tm],
+    }
+}
+
+pub fn checked_load_price(rate: MarkupRate, load_amount: PriceCents) -> Option<PriceCents> {
     if rate.is_zero() {
         return Some(load_amount);
     }
@@ -115,8 +105,16 @@ pub fn checked_regular_load_price(
 }
 
 // Amount + markup, rounded up to the whole peso. 2% of ₱75.00 -> ₱77.00.
-pub fn regular_load_price(rate: MarkupRate, load_amount: PriceCents) -> PriceCents {
-    checked_regular_load_price(rate, load_amount).expect("price overflow")
+pub fn load_price(rate: MarkupRate, load_amount: PriceCents) -> PriceCents {
+    checked_load_price(rate, load_amount).expect("price overflow")
+}
+
+pub fn checked_brand_load_price(
+    markups: &[NetworkMarkup],
+    brand: LoadBrand,
+    load_amount: PriceCents,
+) -> Option<PriceCents> {
+    checked_load_price(markup_for_brand(markups, brand), load_amount)
 }
 
 #[cfg(test)]
@@ -129,6 +127,12 @@ mod tests {
         assert_eq!(network_of(LoadBrand::Tnt), Network::Smart);
         assert_eq!(network_of(LoadBrand::Globe), Network::Globe);
         assert_eq!(network_of(LoadBrand::Tm), Network::Globe);
+    }
+
+    #[test]
+    fn brands_of_networks() {
+        assert_eq!(brands_of(Network::Smart), [LoadBrand::Smart, LoadBrand::Tnt]);
+        assert_eq!(brands_of(Network::Globe), [LoadBrand::Globe, LoadBrand::Tm]);
     }
 
     #[test]
@@ -151,36 +155,36 @@ mod tests {
     }
 
     #[test]
-    fn regular_load_price_rounding() {
+    fn load_price_rounding() {
         let two_pct = MarkupRate::try_from("2").unwrap();
         let zero_pct = MarkupRate::ZERO;
         let tiny_pct = MarkupRate::try_from("0.01").unwrap();
 
         assert_eq!(
-            regular_load_price(two_pct, PriceCents::try_from("50").unwrap()),
+            load_price(two_pct, PriceCents::try_from("50").unwrap()),
             PriceCents::try_from("51").unwrap()
         );
         assert_eq!(
-            regular_load_price(two_pct, PriceCents::try_from("75").unwrap()),
+            load_price(two_pct, PriceCents::try_from("75").unwrap()),
             PriceCents::try_from("77").unwrap()
         );
         assert_eq!(
-            regular_load_price(zero_pct, PriceCents::try_from("75").unwrap()),
+            load_price(zero_pct, PriceCents::try_from("75").unwrap()),
             PriceCents::try_from("75").unwrap()
         );
         assert_eq!(
-            regular_load_price(tiny_pct, PriceCents::try_from("10").unwrap()),
+            load_price(tiny_pct, PriceCents::try_from("10").unwrap()),
             PriceCents::try_from("11").unwrap()
         );
     }
 
     #[test]
-    fn checked_regular_load_price_returns_none_on_overflow() {
+    fn checked_load_price_returns_none_on_overflow() {
         let two_pct = MarkupRate::try_from("2").unwrap();
         let max = PriceCents::from_cents(u32::MAX);
 
-        assert_eq!(checked_regular_load_price(MarkupRate::ZERO, max), Some(max));
-        assert_eq!(checked_regular_load_price(two_pct, max), None);
+        assert_eq!(checked_load_price(MarkupRate::ZERO, max), Some(max));
+        assert_eq!(checked_load_price(two_pct, max), None);
     }
 
     fn cents(s: &str) -> PriceCents {
@@ -193,32 +197,29 @@ mod tests {
             code: "  GO50 ".into(),
             description: Some(" 5GB all-access, 3 days\t".into()),
             load_amount: cents("50.00"),
-            price: cents("53.00"),
             status: crate::model::ProductStatus::Active,
         }
     }
 
     #[test]
-    fn validate_new_promo_trims_fields_and_allows_equal_price() {
+    fn validate_new_promo_trims_fields() {
         let got = validate_new_promo(sample_new_promo()).unwrap();
         assert_eq!(got.code, "GO50");
         assert_eq!(got.description.as_deref(), Some("5GB all-access, 3 days"));
         assert_eq!(got.load_amount, cents("50.00"));
-        assert_eq!(got.price, cents("53.00"));
 
-        let at_par = NewPromo {
+        let no_desc = NewPromo {
             description: None,
-            price: cents("50.00"),
             ..sample_new_promo()
         };
-        let got_par = validate_new_promo(at_par).unwrap();
-        assert_eq!(got_par.code, "GO50");
-        assert_eq!(got_par.description, None);
-        assert_eq!(got_par.price, cents("50.00"));
+        let got_no_desc = validate_new_promo(no_desc).unwrap();
+        assert_eq!(got_no_desc.code, "GO50");
+        assert_eq!(got_no_desc.description, None);
+        assert_eq!(got_no_desc.load_amount, cents("50.00"));
     }
 
     #[test]
-    fn validate_new_promo_rejects_blank_zero_and_underpriced() {
+    fn validate_new_promo_rejects_blank_and_zero() {
         for blank in ["", " \t\n "] {
             assert_eq!(
                 validate_new_promo(NewPromo {
@@ -239,22 +240,9 @@ mod tests {
         assert_eq!(
             validate_new_promo(NewPromo {
                 load_amount: PriceCents::ZERO,
-                price: PriceCents::ZERO,
                 ..sample_new_promo()
             }),
             Err(ELoadError::ZeroLoadAmount)
-        );
-
-        assert_eq!(
-            validate_new_promo(NewPromo {
-                load_amount: cents("50.00"),
-                price: cents("49.99"),
-                ..sample_new_promo()
-            }),
-            Err(ELoadError::PriceBelowLoadAmount {
-                price: cents("49.99"),
-                load_amount: cents("50.00"),
-            })
         );
     }
 
@@ -268,7 +256,6 @@ mod tests {
             code: " GIGA50 ".into(),
             description: Some(" 2GB + unli texts ".into()),
             load_amount: cents("50.00"),
-            price: cents("52.00"),
             status: ProductStatus::Inactive,
         };
 
@@ -307,5 +294,18 @@ mod tests {
         assert_eq!(markup_for_brand(&markups, LoadBrand::Globe), globe_rate);
         assert_eq!(markup_for_brand(&markups, LoadBrand::Tm), globe_rate);
         assert_eq!(markup_for_brand(&[], LoadBrand::Smart), MarkupRate::ZERO);
+
+        assert_eq!(
+            checked_brand_load_price(&markups, LoadBrand::Tnt, cents("50.00")),
+            Some(cents("52.00"))
+        );
+        assert_eq!(
+            checked_brand_load_price(&markups, LoadBrand::Tm, cents("75.00")),
+            Some(cents("77.00"))
+        );
+        assert_eq!(
+            checked_brand_load_price(&markups, LoadBrand::Smart, PriceCents::from_cents(u32::MAX)),
+            None
+        );
     }
 }

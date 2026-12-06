@@ -276,36 +276,21 @@ fn resolve_eload_pricing(
     tx: &Transaction<'_>,
     line: &NewELoadLine,
 ) -> Result<(Option<PromoId>, PriceCents, PriceCents), SaleOpError> {
-    match line.kind {
+    let (promo_id, load_amount) = match line.kind {
         LoadKind::Regular { amount } => {
             if amount == PriceCents::ZERO {
                 return Err(SaleOpError::InvalidLoadAmount);
             }
 
-            let network = logic::eload::network_of(line.brand);
-            let rate: MarkupRate = tx.query_row(
-                "SELECT rate_bp FROM eload_markup WHERE network = ?1",
-                params![network],
-                |row| row.get(0),
-            )?;
-
-            let price = logic::eload::checked_regular_load_price(rate, amount)
-                .ok_or(SaleError::TotalOverflow)?;
-
-            Ok((None, amount, price))
+            (None, amount)
         }
 
         LoadKind::Promo(promo_id) => {
-            let (brand, load_amount, price, status): (
-                LoadBrand,
-                PriceCents,
-                PriceCents,
-                ProductStatus,
-            ) = tx
+            let (brand, load_amount, status): (LoadBrand, PriceCents, ProductStatus) = tx
                 .query_row(
-                    "SELECT brand, load_amount_cents, price_cents, status FROM eload_promo WHERE id = ?1",
+                    "SELECT brand, load_amount_cents, status FROM eload_promo WHERE id = ?1",
                     params![promo_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?
                 .ok_or(SaleOpError::PromoNotFound(promo_id))?;
@@ -318,7 +303,19 @@ fn resolve_eload_pricing(
                 return Err(SaleOpError::PromoBrandMismatch(promo_id));
             }
 
-            Ok((Some(promo_id), load_amount, price))
+            (Some(promo_id), load_amount)
         }
-    }
+    };
+
+    let network = logic::eload::network_of(line.brand);
+    let rate: MarkupRate = tx.query_row(
+        "SELECT rate_bp FROM eload_markup WHERE network = ?1",
+        params![network],
+        |row| row.get(0),
+    )?;
+
+    let price =
+        logic::eload::checked_load_price(rate, load_amount).ok_or(SaleError::TotalOverflow)?;
+
+    Ok((promo_id, load_amount, price))
 }

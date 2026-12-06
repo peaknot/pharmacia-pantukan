@@ -39,12 +39,11 @@ CREATE TABLE eload_promo (
     code              TEXT    NOT NULL CHECK (length(trim(code)) > 0),
     description       TEXT,
     load_amount_cents INTEGER NOT NULL CHECK (load_amount_cents > 0),
-    price_cents       INTEGER NOT NULL CHECK (price_cents >= load_amount_cents),
     status            TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive')),
     UNIQUE (brand, code)
 ) STRICT;
 
--- markup on regular load per network, in basis points: 200 = 2.00%
+-- markup on e-loads (regular and promos) per network, in basis points: 200 = 2.00%
 -- TNT loads use the 'smart' rate, TM loads use the 'globe' rate
 CREATE TABLE eload_markup (
     network TEXT    PRIMARY KEY CHECK (network IN ('smart','globe')),

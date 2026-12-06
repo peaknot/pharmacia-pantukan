@@ -74,7 +74,6 @@ pub struct NewPromo {
     pub code: String,
     pub description: Option<String>,
     pub load_amount: PriceCents,
-    pub price: PriceCents,
     pub status: ProductStatus,
 }
 
@@ -85,7 +84,6 @@ pub struct Promo {
     pub code: String,
     pub description: Option<String>,
     pub load_amount: PriceCents,
-    pub price: PriceCents,
     pub status: ProductStatus,
 }
 
