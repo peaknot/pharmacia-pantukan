@@ -1,4 +1,5 @@
 import { LineEdit, ComboBox, Button } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 import { PrimaryButton, FormRow, ErrorBox, ModalFrame } from "components.slint";
 import { ELoadState, ELoadActions, ELoadModalKind } from "eload_globals.slint";
 
@@ -16,6 +17,7 @@ export component PromoModal inherits ModalFrame {
                 horizontal-stretch: 1;
                 model: ["Smart", "TNT", "Globe", "TM"];
                 current-index <=> ELoadState.form-brand-index;
+                selected => { ELoadActions.form-brand-changed(self.current-index); }
             }
         }
 
@@ -46,16 +48,19 @@ export component PromoModal inherits ModalFrame {
                 horizontal-stretch: 1;
                 placeholder-text: "Wallet cost, e.g. 50.00";
                 text <=> ELoadState.form-load-amount;
+                edited(val) => { ELoadActions.form-load-amount-edited(val); }
             }
         }
 
         FormRow {
-            label: "Selling price (₱)";
+            label: "Customer price";
 
-            promo-price-input := LineEdit {
-                horizontal-stretch: 1;
-                placeholder-text: "Customer price, e.g. 53.00";
-                text <=> ELoadState.form-price;
+            promo-price-preview := Text {
+                text: ELoadState.form-price-preview;
+                font-size: 0.9375rem;
+                font-weight: 700;
+                color: Theme.ink;
+                vertical-alignment: center;
             }
         }
 

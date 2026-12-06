@@ -48,7 +48,6 @@ fn seed_eload_if_empty(conn: &mut Connection) -> Result<bool, DemoError> {
             "GIGA50",
             Some("2GB + unli all-net texts, 3 days"),
             "50.00",
-            "53.00",
             ProductStatus::Active,
         ),
         (
@@ -56,7 +55,6 @@ fn seed_eload_if_empty(conn: &mut Connection) -> Result<bool, DemoError> {
             "SURFSAYA20",
             Some("200MB + unli TNT/Smart calls, 3 days"),
             "20.00",
-            "22.00",
             ProductStatus::Active,
         ),
         (
@@ -64,7 +62,6 @@ fn seed_eload_if_empty(conn: &mut Connection) -> Result<bool, DemoError> {
             "GO50",
             Some("5GB all-access data, 3 days"),
             "50.00",
-            "53.00",
             ProductStatus::Active,
         ),
         (
@@ -72,7 +69,6 @@ fn seed_eload_if_empty(conn: &mut Connection) -> Result<bool, DemoError> {
             "EZ50",
             Some("2GB + unli texts, 3 days"),
             "50.00",
-            "52.00",
             ProductStatus::Active,
         ),
         (
@@ -80,12 +76,11 @@ fn seed_eload_if_empty(conn: &mut Connection) -> Result<bool, DemoError> {
             "GO90_OLD",
             Some("Retired promo"),
             "90.00",
-            "93.00",
             ProductStatus::Inactive,
         ),
     ];
 
-    for (brand, code, description, load_amount, price, status) in promos {
+    for (brand, code, description, load_amount, status) in promos {
         create_promo(
             conn,
             NewPromo {
@@ -93,7 +88,6 @@ fn seed_eload_if_empty(conn: &mut Connection) -> Result<bool, DemoError> {
                 code: code.to_owned(),
                 description: description.map(ToOwned::to_owned),
                 load_amount: cents(load_amount),
-                price: cents(price),
                 status,
             },
         )?;

@@ -28,7 +28,7 @@ export global ELoadState {
             description: "2GB + unli all-net texts, 3 days",
             brand-label: "Smart",
             load-amount: "₱50.00",
-            price: "₱53.00",
+            price: "₱52.00",
             status-text: "Active",
             status-tone: BadgeTone.good,
             inactive: false,
@@ -38,7 +38,7 @@ export global ELoadState {
             description: "200MB + unli TNT/Smart calls, 3 days",
             brand-label: "TNT",
             load-amount: "₱20.00",
-            price: "₱22.00",
+            price: "₱21.00",
             status-text: "Active",
             status-tone: BadgeTone.good,
             inactive: false,
@@ -48,7 +48,7 @@ export global ELoadState {
             description: "5GB all-access data, 3 days",
             brand-label: "Globe",
             load-amount: "₱50.00",
-            price: "₱53.00",
+            price: "₱52.00",
             status-text: "Active",
             status-tone: BadgeTone.good,
             inactive: false,
@@ -58,7 +58,7 @@ export global ELoadState {
             description: "Retired promo",
             brand-label: "Globe",
             load-amount: "₱90.00",
-            price: "₱93.00",
+            price: "₱94.00",
             status-text: "Inactive",
             status-tone: BadgeTone.muted,
             inactive: true,
@@ -81,7 +81,7 @@ export global ELoadState {
     in-out property <string> form-code;
     in-out property <string> form-description;
     in-out property <string> form-load-amount;
-    in-out property <string> form-price;
+    in property <string> form-price-preview: "—";
     in-out property <int> form-status-index: 0;
     in property <string> form-error;
 
@@ -97,6 +97,8 @@ export global ELoadActions {
     callback status-changed(int);
     callback open-create-promo();
     callback open-edit-promo(int);
+    callback form-brand-changed(int);
+    callback form-load-amount-edited(string);
     callback close-modal();
     callback submit-promo-form();
     callback save-smart-markup();

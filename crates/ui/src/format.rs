@@ -3,15 +3,15 @@ use std::collections::HashMap;
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use pharmacia_core::decimal::DecimalParseErr;
 use pharmacia_core::logic::eload::{
-    ELoadError, regular_load_price, validate_markup, validate_new_promo,
+    ELoadError, checked_brand_load_price, load_price, validate_markup, validate_new_promo,
 };
 use pharmacia_core::logic::product::validate_new_product;
 use pharmacia_core::logic::refund::try_compute_refund_total;
 use pharmacia_core::model::{
     BatchId, Category, CategoryKind, Drug, ELoadLine, LoadBrand, LoadKind, LoadStatus, MarkupRate,
-    NewProduct, NewPromo, PhoneNumber, PriceCents, Product, ProductId, ProductStatus,
-    ProductWithStock, Promo, PromoId, Refund, SaleStatus, SaleSummary, SellableProduct,
-    StockBatch,
+    NetworkMarkup, NewProduct, NewPromo, PhoneNumber, PriceCents, Product, ProductId,
+    ProductStatus, ProductWithStock, Promo, PromoId, Refund, SaleStatus, SaleSummary,
+    SellableProduct, StockBatch,
 };
 use slint::SharedString;
 
@@ -299,7 +299,6 @@ pub struct PromoFormValues {
     pub code: SharedString,
     pub description: SharedString,
     pub load_amount: SharedString,
-    pub price: SharedString,
     pub status_index: i32,
 }
 
@@ -310,7 +309,6 @@ impl PromoFormValues {
             code: promo.code.as_str().into(),
             description: promo.description.as_deref().unwrap_or_default().into(),
             load_amount: format_price_editable(promo.load_amount),
-            price: format_price_editable(promo.price),
             status_index: form_status_index(promo.status),
         }
     }
@@ -328,13 +326,6 @@ pub fn parse_promo_form(input: &PromoFormValues) -> Result<NewPromo, String> {
         return Err("Load amount must be greater than zero.".to_owned());
     }
 
-    let price = parse_price_field("Selling price", &input.price)?;
-    if price < load_amount {
-        return Err(format!(
-            "Selling price ({price}) cannot be less than load amount ({load_amount})."
-        ));
-    }
-
     let status = match input.status_index {
         0 => ProductStatus::Active,
         1 => ProductStatus::Inactive,
@@ -346,7 +337,6 @@ pub fn parse_promo_form(input: &PromoFormValues) -> Result<NewPromo, String> {
         code: trimmed_code.to_owned(),
         description: non_empty_opt(&input.description),
         load_amount,
-        price,
         status,
     })
     .map_err(|err| err.to_string())
@@ -378,14 +368,16 @@ pub fn parse_eload_markup_field(label: &str, raw: &str) -> Result<MarkupRate, St
     })
 }
 
-pub fn to_eload_promo_row(promo: &Promo) -> ELoadPromoRow {
+pub fn to_eload_promo_row(promo: &Promo, markups: &[NetworkMarkup]) -> ELoadPromoRow {
     let inactive = promo.status == ProductStatus::Inactive;
+    let price = checked_brand_load_price(markups, promo.brand, promo.load_amount)
+        .map_or_else(|| "—".into(), |p| p.to_string().into());
     ELoadPromoRow {
         code: promo.code.as_str().into(),
         description: promo.description.as_deref().unwrap_or_default().into(),
         brand_label: load_brand_label(promo.brand).into(),
         load_amount: promo.load_amount.to_string().into(),
-        price: promo.price.to_string().into(),
+        price,
         status_text: if inactive { "Inactive" } else { "Active" }.into(),
         status_tone: if inactive {
             BadgeTone::Muted
@@ -397,8 +389,8 @@ pub fn to_eload_promo_row(promo: &Promo) -> ELoadPromoRow {
 }
 
 pub fn format_eload_markup_sample(rate: MarkupRate) -> SharedString {
-    let p50 = regular_load_price(rate, PriceCents::from_cents(5_000));
-    let p100 = regular_load_price(rate, PriceCents::from_cents(10_000));
+    let p50 = load_price(rate, PriceCents::from_cents(5_000));
+    let p100 = load_price(rate, PriceCents::from_cents(10_000));
     slint::format!("₱50.00 → {p50} · ₱100.00 → {p100}")
 }
 
@@ -1380,7 +1372,6 @@ mod tests {
             code: "SURFSAYA20".into(),
             description: Some("200MB + unli calls".into()),
             load_amount: cents("20.00"),
-            price: cents("22.00"),
             status: ProductStatus::Active,
         };
         let form = PromoFormValues::from_promo(&promo);
@@ -1388,14 +1379,12 @@ mod tests {
         assert_eq!(form.code, "SURFSAYA20");
         assert_eq!(form.description, "200MB + unli calls");
         assert_eq!(form.load_amount, "20.00");
-        assert_eq!(form.price, "22.00");
         assert_eq!(form.status_index, 0);
 
         let parsed = parse_promo_form(&PromoFormValues {
             code: "  SURFSAYA20 ".into(),
             description: "  200MB + unli calls ".into(),
             load_amount: "₱20.00".into(),
-            price: "₱22".into(),
             ..form.clone()
         })
         .unwrap();
@@ -1406,21 +1395,19 @@ mod tests {
                 code: "SURFSAYA20".into(),
                 description: Some("200MB + unli calls".into()),
                 load_amount: cents("20.00"),
-                price: cents("22.00"),
                 status: ProductStatus::Active,
             }
         );
 
-        let at_par = parse_promo_form(&PromoFormValues {
+        let no_desc = parse_promo_form(&PromoFormValues {
             description: "   ".into(),
-            price: "20.00".into(),
             status_index: 1,
             ..form.clone()
         })
         .unwrap();
-        assert_eq!(at_par.description, None);
-        assert_eq!(at_par.price, cents("20.00"));
-        assert_eq!(at_par.status, ProductStatus::Inactive);
+        assert_eq!(no_desc.description, None);
+        assert_eq!(no_desc.load_amount, cents("20.00"));
+        assert_eq!(no_desc.status, ProductStatus::Inactive);
 
         assert_eq!(
             parse_promo_form(&PromoFormValues {
@@ -1432,32 +1419,43 @@ mod tests {
         assert_eq!(
             parse_promo_form(&PromoFormValues {
                 load_amount: "0".into(),
-                ..form.clone()
+                ..form
             }),
             Err("Load amount must be greater than zero.".to_owned())
         );
-        assert_eq!(
-            parse_promo_form(&PromoFormValues {
-                load_amount: "50.00".into(),
-                price: "48.00".into(),
-                ..form
-            }),
-            Err("Selling price (₱48.00) cannot be less than load amount (₱50.00).".to_owned())
-        );
 
-        let active_row = to_eload_promo_row(&promo);
+        let markups = [NetworkMarkup {
+            network: pharmacia_core::model::Network::Smart,
+            markup: pct("4"),
+        }];
+        let active_row = to_eload_promo_row(&promo, &markups);
         assert_eq!(active_row.brand_label, "TNT");
         assert_eq!(active_row.load_amount, "₱20.00");
-        assert_eq!(active_row.price, "₱22.00");
+        assert_eq!(active_row.price, "₱21.00");
         assert_eq!(active_row.status_text, "Active");
         assert_eq!(active_row.status_tone, BadgeTone::Good);
         assert!(!active_row.inactive);
 
-        let inactive_row = to_eload_promo_row(&Promo {
-            description: None,
-            status: ProductStatus::Inactive,
-            ..promo
-        });
+        let no_markup_row = to_eload_promo_row(&promo, &[]);
+        assert_eq!(no_markup_row.price, "₱20.00");
+
+        let overflow_row = to_eload_promo_row(
+            &Promo {
+                load_amount: PriceCents::from_cents(u32::MAX),
+                ..promo.clone()
+            },
+            &markups,
+        );
+        assert_eq!(overflow_row.price, "—");
+
+        let inactive_row = to_eload_promo_row(
+            &Promo {
+                description: None,
+                status: ProductStatus::Inactive,
+                ..promo
+            },
+            &markups,
+        );
         assert_eq!(inactive_row.description, "");
         assert_eq!(inactive_row.status_text, "Inactive");
         assert_eq!(inactive_row.status_tone, BadgeTone::Muted);
@@ -1635,7 +1633,6 @@ mod sales_tests {
                 code: "GIGA50".into(),
                 description: None,
                 load_amount: cents("50.00"),
-                price: cents("53.00"),
                 status: ProductStatus::Active,
             },
         );

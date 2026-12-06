@@ -1086,9 +1086,11 @@ fn bind_eload_actions(
         let (ui_w, ctrl) = (ui.as_weak(), ctrl.clone());
         actions.on_open_create_promo(move || {
             let Some(ui) = ui_w.upgrade() else { return };
-            let values = ctrl.borrow_mut().open_create_promo();
+            let mut c = ctrl.borrow_mut();
+            let values = c.open_create_promo();
+            let preview = c.promo_price_preview(values.brand_index, &values.load_amount);
             let state = ui.global::<ELoadState>();
-            write_promo_form(&state, &values);
+            write_promo_form(&state, &values, preview);
             state.set_form_error(SharedString::new());
             state.set_modal(ELoadModalKind::CreatePromo);
         });
@@ -1101,15 +1103,39 @@ fn bind_eload_actions(
                 return;
             };
             let Some(ui) = ui_w.upgrade() else { return };
-            match ctrl.borrow_mut().open_edit_promo(row) {
+            let mut c = ctrl.borrow_mut();
+            match c.open_edit_promo(row) {
                 Ok(values) => {
+                    let preview = c.promo_price_preview(values.brand_index, &values.load_amount);
                     let state = ui.global::<ELoadState>();
-                    write_promo_form(&state, &values);
+                    write_promo_form(&state, &values, preview);
                     state.set_form_error(SharedString::new());
                     state.set_modal(ELoadModalKind::EditPromo);
                 }
                 Err(err) => show_eload_error(&ui, &err),
             }
+        });
+    }
+
+    {
+        let (ui_w, ctrl) = (ui.as_weak(), ctrl.clone());
+        actions.on_form_brand_changed(move |brand_idx| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let state = ui.global::<ELoadState>();
+            let amount = state.get_form_load_amount();
+            let preview = ctrl.borrow().promo_price_preview(brand_idx, &amount);
+            state.set_form_price_preview(preview);
+        });
+    }
+
+    {
+        let (ui_w, ctrl) = (ui.as_weak(), ctrl.clone());
+        actions.on_form_load_amount_edited(move |amount| {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let state = ui.global::<ELoadState>();
+            let brand_idx = state.get_form_brand_index();
+            let preview = ctrl.borrow().promo_price_preview(brand_idx, &amount);
+            state.set_form_price_preview(preview);
         });
     }
 
@@ -1263,12 +1289,12 @@ fn show_eload_error(ui: &MainWindow, message: &str) {
     show_eload_banner(ui, BadgeTone::Danger, message);
 }
 
-fn write_promo_form(state: &ELoadState<'_>, values: &PromoFormValues) {
+fn write_promo_form(state: &ELoadState<'_>, values: &PromoFormValues, price_preview: SharedString) {
     state.set_form_brand_index(values.brand_index);
     state.set_form_code(values.code.clone());
     state.set_form_description(values.description.clone());
     state.set_form_load_amount(values.load_amount.clone());
-    state.set_form_price(values.price.clone());
+    state.set_form_price_preview(price_preview);
     state.set_form_status_index(values.status_index);
 }
 
@@ -1278,7 +1304,6 @@ fn read_promo_form(state: &ELoadState<'_>) -> PromoFormValues {
         code: state.get_form_code(),
         description: state.get_form_description(),
         load_amount: state.get_form_load_amount(),
-        price: state.get_form_price(),
         status_index: state.get_form_status_index(),
     }
 }

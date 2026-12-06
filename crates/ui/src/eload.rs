@@ -5,8 +5,9 @@ use pharmacia_core::db::DbError;
 use pharmacia_core::db::operations::eload::{
     self, ELoadOpError, list_markups, list_promos, set_markup,
 };
+use pharmacia_core::logic::eload::checked_brand_load_price;
 use pharmacia_core::model::{
-    MarkupRate, Network, NetworkMarkup, Promo, PromoFilter, PromoId,
+    MarkupRate, Network, NetworkMarkup, PriceCents, Promo, PromoFilter, PromoId,
 };
 use rusqlite::Connection;
 use slint::SharedString;
@@ -15,7 +16,7 @@ use crate::ELoadPromoRow;
 use crate::SharedConn;
 use crate::format::{
     PromoFormValues, filter_load_brand_from_index, filter_status_from_index,
-    format_eload_markup_sample, format_markup_editable, load_brand_label,
+    format_eload_markup_sample, format_markup_editable, load_brand_from_index, load_brand_label,
     parse_eload_markup_field, parse_promo_form, to_eload_promo_row,
 };
 
@@ -122,7 +123,6 @@ impl ELoadController {
             code: SharedString::new(),
             description: SharedString::new(),
             load_amount: SharedString::new(),
-            price: SharedString::new(),
             status_index: 0,
         }
     }
@@ -166,7 +166,6 @@ impl ELoadController {
                     code: valid.code,
                     description: valid.description,
                     load_amount: valid.load_amount,
-                    price: valid.price,
                     status: valid.status,
                 },
             )
@@ -195,8 +194,27 @@ impl ELoadController {
         Ok(saved)
     }
 
+    pub fn promo_price_preview(&self, brand_index: i32, amount_raw: &str) -> SharedString {
+        let cleaned = amount_raw.trim().strip_prefix('₱').unwrap_or(amount_raw).trim();
+        let Some(amount) = PriceCents::try_from(cleaned)
+            .ok()
+            .filter(|&a| a > PriceCents::ZERO)
+        else {
+            return "—".into();
+        };
+        let Ok(brand) = load_brand_from_index(brand_index) else {
+            return "—".into();
+        };
+        checked_brand_load_price(&self.markups, brand, amount)
+            .map_or_else(|| "—".into(), |p| p.to_string().into())
+    }
+
     pub fn snapshot(&self) -> ELoadSnapshot {
-        let promos = self.promos.iter().map(to_eload_promo_row).collect();
+        let promos = self
+            .promos
+            .iter()
+            .map(|p| to_eload_promo_row(p, &self.markups))
+            .collect();
         let smart_rate = self.markup_for(Network::Smart);
         let globe_rate = self.markup_for(Network::Globe);
 
@@ -260,25 +278,29 @@ mod tests {
         );
 
         ctrl.set_brand_index(2).unwrap(); // TNT
+        let tnt_snap = ctrl.snapshot();
         assert_eq!(
-            ctrl.snapshot()
+            tnt_snap
                 .promos
                 .iter()
                 .map(|p| p.code.as_str())
                 .collect::<Vec<_>>(),
             vec!["SURFSAYA20"]
         );
+        assert_eq!(tnt_snap.promos[0].price, "₱21.00");
 
         ctrl.set_brand_index(0).unwrap();
         ctrl.set_status_index(1).unwrap(); // Inactive
+        let inactive_snap = ctrl.snapshot();
         assert_eq!(
-            ctrl.snapshot()
+            inactive_snap
                 .promos
                 .iter()
                 .map(|p| p.code.as_str())
                 .collect::<Vec<_>>(),
             vec!["GO90_OLD"]
         );
+        assert_eq!(inactive_snap.promos[0].price, "₱94.00");
 
         ctrl.set_status_index(2).unwrap(); // All statuses
         assert_eq!(ctrl.snapshot().promos.len(), 5);
@@ -309,7 +331,6 @@ mod tests {
                 code: " GIGA50 ".into(),
                 description: " 2GB + calls ".into(),
                 load_amount: "50.00".into(),
-                price: "52.00".into(),
                 status_index: 0,
             })
             .unwrap();
@@ -322,7 +343,6 @@ mod tests {
             code: "GIGA50".into(),
             description: "".into(),
             load_amount: "50.00".into(),
-            price: "53.00".into(),
             status_index: 0,
         })
         .unwrap();
@@ -350,7 +370,6 @@ mod tests {
         let updated = ctrl
             .update_editing_promo(&PromoFormValues {
                 description: "   ".into(),
-                price: "54.00".into(),
                 status_index: 1,
                 ..edit_form
             })
@@ -381,13 +400,19 @@ mod tests {
         // Updates Smart to 6% and Globe to 2.5%, adds a Smart promo, and deactivates GIGA50.
         eload.set_network_markup(Network::Smart, "6%").unwrap();
         eload.set_network_markup(Network::Globe, "2.5").unwrap();
+        assert_eq!(eload.promo_price_preview(0, "50"), "₱53.00");
+        assert_eq!(eload.promo_price_preview(1, "20"), "₱22.00");
+        assert_eq!(eload.promo_price_preview(3, "75"), "₱77.00");
+        assert_eq!(eload.promo_price_preview(0, ""), "—");
+        assert_eq!(eload.promo_price_preview(0, "0"), "—");
+        assert_eq!(eload.promo_price_preview(0, "abc"), "—");
+        assert_eq!(eload.promo_price_preview(9, "50"), "—");
         eload
             .create_promo(&PromoFormValues {
                 brand_index: 0,
                 code: "ALLDATA50".into(),
-                description: Some("2GB shareable".to_owned()).into_iter().next().unwrap().into(),
+                description: "2GB shareable".into(),
                 load_amount: "50.00".into(),
-                price: "53.00".into(),
                 status_index: 0,
             })
             .unwrap();
@@ -419,5 +444,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["ALLDATA50"]
         );
+        assert_eq!(pos_snap.promos[0].price, "₱53.00");
     }
 }

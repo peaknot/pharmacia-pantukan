@@ -13,7 +13,7 @@ use pharmacia_core::db::operations::sale::{
     pause_sale, remove_goods, remove_load, resolve_load, resume_sale, set_goods_qty,
 };
 use pharmacia_core::logic;
-use pharmacia_core::logic::eload::{checked_regular_load_price, markup_for_brand};
+use pharmacia_core::logic::eload::checked_brand_load_price;
 use pharmacia_core::logic::stock::{expired_qty, next_sellable_expiry, sellable_qty};
 use pharmacia_core::model::{
     LoadKind, LoadOutcome, LoadStatus, NetworkMarkup, NewELoadLine, PriceCents, ProductId,
@@ -169,8 +169,8 @@ impl PosController {
         let Ok(brand) = load_brand_from_index(self.load_brand_index) else {
             return "—".into();
         };
-        let rate = markup_for_brand(&self.markups, brand);
-        checked_regular_load_price(rate, amount).map_or_else(|| "—".into(), |p| p.to_string().into())
+        checked_brand_load_price(&self.markups, brand, amount)
+            .map_or_else(|| "—".into(), |p| p.to_string().into())
     }
 
     pub fn load_summary_for_row(&self, row: usize) -> Option<SharedString> {
@@ -682,7 +682,8 @@ impl PosController {
                 code: p.code.as_str().into(),
                 description: p.description.as_deref().unwrap_or_default().into(),
                 load_amount: p.load_amount.to_string().into(),
-                price: p.price.to_string().into(),
+                price: checked_brand_load_price(&self.markups, p.brand, p.load_amount)
+                    .map_or_else(|| "—".into(), |price| price.to_string().into()),
             })
             .collect();
 
@@ -1102,7 +1103,7 @@ mod tests {
         let pending_snap = ctrl.snapshot();
         assert!(!pending_snap.can_complete);
         assert!(pending_snap.can_cancel);
-        assert_eq!(pending_snap.total_text, "₱105.00");
+        assert_eq!(pending_snap.total_text, "₱104.00");
         assert!(ctrl.complete_current_sale().is_err());
 
         ctrl.resolve_load_sent(0, "REF-100").unwrap();
