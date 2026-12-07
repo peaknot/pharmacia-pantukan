@@ -189,7 +189,7 @@ export component NavTab inherits Rectangle {
 
 export component SegmentedControl inherits Rectangle {
     in property <[string]> options;
-    in-out property <int> current-index: 0;
+    in property <int> current-index: 0;
     callback selected(int);
 
     height: Layout.touch ? Layout.touch-target : 36px;
@@ -224,7 +224,6 @@ export component SegmentedControl inherits Rectangle {
                 mouse-cursor: pointer;
                 clicked => {
                     if (root.current-index != idx) {
-                        root.current-index = idx;
                         root.selected(idx);
                     }
                 }

@@ -6,10 +6,22 @@ export enum BadgeTone { neutral, good, warn, danger, muted }
 
 // Dispensary-ledger palette: cool paper greys, bottle-green accent.
 export global Theme {
-    in property <ThemePreference> preference: ThemePreference.system;
+    in-out property <ThemePreference> preference: ThemePreference.system;
     out property <bool> dark: preference == ThemePreference.dark ? true
         : preference == ThemePreference.light ? false
-        : Palette.color-scheme == ColorScheme.dark;
+        : Palette.color-scheme == ColorScheme.dark
+          || (Palette.color-scheme == ColorScheme.unknown && Palette.background == #1C1C1C);
+
+    public function sync-palette() {
+        Palette.color-scheme = preference == ThemePreference.dark ? ColorScheme.dark
+            : preference == ThemePreference.light ? ColorScheme.light
+            : ColorScheme.unknown;
+    }
+
+    public function set-preference(pref: ThemePreference) {
+        preference = pref;
+        sync-palette();
+    }
 
     out property <brush> bg: dark ? #11181c : #F6F8F9;
     out property <brush> surface: dark ? #182126 : #FFFFFF;

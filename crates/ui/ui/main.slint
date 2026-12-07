@@ -45,6 +45,7 @@ import {
     SalesActions,
 } from "sales_globals.slint";
 import { RefundModal } from "sales_modals.slint";
+import { SettingsModal } from "settings_modal.slint";
 
 export {
     Theme,
@@ -105,6 +106,9 @@ export component MainWindow inherits Window {
 
     init => { Layout.window-width = self.width; }
     changed width => { Layout.window-width = self.width; }
+
+    private property <ThemePreference> watched-theme: Theme.preference;
+    changed watched-theme => { Theme.sync-palette(); }
 
     private property <string> active-banner-text: AppState.screen == AppScreen.pos
         ? PosState.banner-text
@@ -210,6 +214,13 @@ export component MainWindow inherits Window {
     }
 
     if AppState.screen == AppScreen.eload && (ELoadState.modal == ELoadModalKind.create-promo || ELoadState.modal == ELoadModalKind.edit-promo) : PromoModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if SettingsState.open : SettingsModal {
         x: 0;
         y: 0;
         width: root.width;

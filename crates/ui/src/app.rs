@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use pharmacia_core::db::DbError;
@@ -10,12 +11,14 @@ use crate::format::{ProductFormValues, PromoFormValues};
 use crate::inventory::InventoryController;
 use crate::pos::PosController;
 use crate::sales::SalesController;
+use crate::settings;
 use crate::{
     AppActions, AppScreen, AppState, BadgeTone, BatchRow, CartGoodsRow, CartLoadRow,
     CompletedSaleRow, ELoadActions, ELoadModalKind, ELoadPromoRow, ELoadState, HeldSaleRow,
     InventoryActions, InventoryState, MainWindow, ModalKind, PosActions, PosModalKind,
     PosProductRow, PosState, ProductRow, PromoOptionRow, RefundDraftRow, SaleDetailGoodsRow,
     SaleDetailLoadRow, SaleRefundHistoryRow, SalesActions, SalesModalKind, SalesState,
+    SettingsActions, SettingsState,
 };
 
 struct InventoryModels {
@@ -1555,4 +1558,19 @@ fn show_sales_banner(ui: &MainWindow, tone: BadgeTone, text: impl Into<SharedStr
 
 fn show_sales_error(ui: &MainWindow, message: &str) {
     show_sales_banner(ui, BadgeTone::Danger, message);
+}
+
+pub fn bind_settings(ui: &MainWindow, settings_path: PathBuf) {
+    let ui_weak = ui.as_weak();
+    ui.global::<SettingsActions>().on_save(move || {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        let current = settings::read(&ui);
+        let state = ui.global::<SettingsState>();
+        match settings::save(&settings_path, &current) {
+            Ok(()) => state.set_error_text(SharedString::default()),
+            Err(err) => state.set_error_text(err.to_string().into()),
+        }
+    });
 }
