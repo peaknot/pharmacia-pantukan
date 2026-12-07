@@ -1,6 +1,7 @@
-import { LineEdit, ListView, Button } from "std-widgets.slint";
+import { LineEdit, ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { StatusPill, FilterChip, PrimaryButton } from "components.slint";
+import { Layout } from "layout.slint";
+import { StatusPill, FilterChip, PrimaryButton, AppButton } from "components.slint";
 import { PosState, PosActions, PosProductRow } from "pos_globals.slint";
 
 component PosCatalogRowItem inherits Rectangle {
@@ -8,13 +9,15 @@ component PosCatalogRowItem inherits Rectangle {
     in property <PosProductRow> data;
     callback add-clicked();
 
-    height: 60px;
+    private property <bool> stacked: root.width < 580px;
+
+    height: root.stacked ? max(72px, stacked-box.preferred-height) : 60px;
     background: touch.has-hover ? Theme.hover : transparent;
     animate background { duration: 150ms; }
 
     touch := TouchArea { }
 
-    HorizontalLayout {
+    if !root.stacked : HorizontalLayout {
         padding-left: 16px;
         padding-right: 16px;
         spacing: 8px;
@@ -85,7 +88,74 @@ component PosCatalogRowItem inherits Rectangle {
             width: 72px;
             alignment: center;
 
-            add-btn := Button {
+            add-btn := AppButton {
+                text: "+ Add";
+                enabled: root.data.can-add && !PosState.is-paused;
+                clicked => { root.add-clicked(); }
+            }
+        }
+    }
+
+    stacked-box := HorizontalLayout {
+        visible: root.stacked;
+        padding-left: Layout.pad;
+        padding-right: Layout.pad;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+
+            Text {
+                text: root.data.name;
+                font-size: 0.9375rem;
+                font-weight: 600;
+                color: root.data.can-add ? Theme.ink : Theme.ink-2;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.data.subtitle != ""
+                    ? "\{root.data.subtitle} · \{root.data.category-label}"
+                    : root.data.category-label;
+                font-size: 0.8125rem;
+                color: Theme.ink-2;
+                overflow: elide;
+            }
+
+            FlexboxLayout {
+                cross-axis-alignment: center;
+                spacing: 6px;
+
+                Text {
+                    text: root.data.price;
+                    font-size: 0.9375rem;
+                    font-weight: 700;
+                    color: root.data.can-add ? Theme.ink : Theme.ink-2;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: "· \{root.data.sellable-text} sellable";
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    vertical-alignment: center;
+                }
+
+                if root.data.stock-pill-text != "" : StatusPill {
+                    text: root.data.stock-pill-text;
+                    tone: root.data.stock-pill-tone;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            AppButton {
                 text: "+ Add";
                 enabled: root.data.can-add && !PosState.is-paused;
                 clicked => { root.add-clicked(); }
@@ -111,9 +181,14 @@ export component PosCatalogPane inherits Rectangle {
     background: Theme.surface;
 
     VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+
         // Toolbar
         VerticalLayout {
-            padding: 16px;
+            padding: Layout.pad;
             spacing: 12px;
 
             HorizontalLayout {
@@ -133,9 +208,8 @@ export component PosCatalogPane inherits Rectangle {
                 }
             }
 
-            HorizontalLayout {
+            FlexboxLayout {
                 spacing: 8px;
-                alignment: start;
 
                 for name[i] in ["All", "Medicine", "Cosmetics", "Food", "Beverage", "Misc"] : FilterChip {
                     label: name;
@@ -149,7 +223,7 @@ export component PosCatalogPane inherits Rectangle {
         }
 
         // Column header
-        Rectangle {
+        if root.width >= 580px : Rectangle {
             height: 32px;
             background: Theme.surface-alt;
 
@@ -165,6 +239,11 @@ export component PosCatalogPane inherits Rectangle {
                 HeaderCell { width: 140px; text: "STOCK / EXPIRY"; horizontal-alignment: right; }
                 HeaderCell { width: 72px; text: "ACTION"; horizontal-alignment: right; }
             }
+        }
+
+        if root.width < 580px : Rectangle {
+            height: 1px;
+            background: Theme.border;
         }
 
         // Catalog list or empty state
@@ -203,7 +282,7 @@ export component PosCatalogPane inherits Rectangle {
                 HorizontalLayout {
                     alignment: center;
 
-                    Button {
+                    AppButton {
                         text: "Clear filters";
                         clicked => { PosActions.clear-filters(); }
                     }

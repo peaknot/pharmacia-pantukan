@@ -1,6 +1,8 @@
 import { Theme } from "theme.slint";
 import { Layout, Nav } from "layout.slint";
+import { CartSummaryBar, SegmentedControl } from "components.slint";
 import { DetailPage } from "shell.slint";
+import { PosState } from "pos_globals.slint";
 import { ProductListPane } from "product_list.slint";
 import { ProductInspectorPane } from "inspector.slint";
 import { PosCatalogPane } from "pos_catalog.slint";
@@ -12,10 +14,9 @@ import { SalesInspectorPane } from "sales_inspector.slint";
 export component PosScreen inherits Rectangle {
     clip: true;
 
-    if !Layout.compact : HorizontalLayout {
-        width: parent.width;
-        height: parent.height;
+    private property <int> line-count: PosState.goods.length + PosState.loads.length;
 
+    if !Layout.compact : HorizontalLayout {
         PosCatalogPane { horizontal-stretch: 1; }
 
         Rectangle {
@@ -27,14 +28,19 @@ export component PosScreen inherits Rectangle {
     }
 
     if Layout.compact : Rectangle {
-        width: parent.width;
-        height: parent.height;
-
-        PosCatalogPane {
+        VerticalLayout {
             x: 0;
             y: 0;
             width: parent.width;
             height: parent.height;
+
+            PosCatalogPane { vertical-stretch: 1; }
+
+            CartSummaryBar {
+                summary-text: root.line-count == 1 ? "1 item" : "\{root.line-count} items";
+                total-text: PosState.total-text;
+                clicked => { Nav.pos-cart = true; }
+            }
         }
 
         if Nav.pos-cart : DetailPage {
@@ -57,9 +63,6 @@ export component SalesScreen inherits Rectangle {
     clip: true;
 
     if !Layout.compact : HorizontalLayout {
-        width: parent.width;
-        height: parent.height;
-
         SalesListPane { horizontal-stretch: 1; }
 
         Rectangle {
@@ -71,9 +74,6 @@ export component SalesScreen inherits Rectangle {
     }
 
     if Layout.compact : Rectangle {
-        width: parent.width;
-        height: parent.height;
-
         SalesListPane {
             x: 0;
             y: 0;
@@ -101,9 +101,6 @@ export component InventoryScreen inherits Rectangle {
     clip: true;
 
     if !Layout.compact : HorizontalLayout {
-        width: parent.width;
-        height: parent.height;
-
         ProductListPane { horizontal-stretch: 1; }
 
         Rectangle {
@@ -115,9 +112,6 @@ export component InventoryScreen inherits Rectangle {
     }
 
     if Layout.compact : Rectangle {
-        width: parent.width;
-        height: parent.height;
-
         ProductListPane {
             x: 0;
             y: 0;
@@ -145,9 +139,6 @@ export component ELoadScreen inherits Rectangle {
     clip: true;
 
     if !Layout.compact : HorizontalLayout {
-        width: parent.width;
-        height: parent.height;
-
         ELoadPromoPane { horizontal-stretch: 1; }
 
         Rectangle {
@@ -158,22 +149,37 @@ export component ELoadScreen inherits Rectangle {
         ELoadMarkupPane { }
     }
 
-    if Layout.compact : Rectangle {
+    if Layout.compact : VerticalLayout {
+        x: 0;
+        y: 0;
         width: parent.width;
         height: parent.height;
 
-        if !Nav.eload-markup : ELoadPromoPane {
-            x: 0;
-            y: 0;
-            width: parent.width;
-            height: parent.height;
+        Rectangle {
+            background: Theme.surface;
+            height: seg-box.preferred-height;
+
+            seg-box := VerticalLayout {
+                padding-left: Layout.pad;
+                padding-right: Layout.pad;
+                padding-top: 10px;
+                padding-bottom: 10px;
+
+                SegmentedControl {
+                    options: ["Promos", "Markup"];
+                    current-index: Nav.eload-markup ? 1 : 0;
+                    selected(idx) => { Nav.eload-markup = idx == 1; }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.border;
+            }
         }
 
-        if Nav.eload-markup : ELoadMarkupPane {
-            x: 0;
-            y: 0;
-            width: parent.width;
-            height: parent.height;
-        }
+        if !Nav.eload-markup : ELoadPromoPane { vertical-stretch: 1; }
+        if Nav.eload-markup : ELoadMarkupPane { vertical-stretch: 1; }
     }
 }

@@ -1,6 +1,7 @@
-import { Button, LineEdit, ScrollView } from "std-widgets.slint";
+import { LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
-import { StatusPill, PrimaryButton } from "components.slint";
+import { Layout } from "layout.slint";
+import { StatusPill, PrimaryButton, AppButton, FormRow } from "components.slint";
 import { PosState, PosActions, CartGoodsRow, CartLoadRow } from "pos_globals.slint";
 
 component SectionLabel inherits Text {
@@ -60,9 +61,9 @@ component CartGoodsItem inherits Rectangle {
         HorizontalLayout {
             spacing: 6px;
 
-            Button {
+            AppButton {
                 text: "-";
-                width: 34px;
+                width: Layout.touch ? 44px : 34px;
                 enabled: !PosState.is-paused;
                 clicked => { PosActions.decrement-goods(root.index); }
             }
@@ -75,16 +76,16 @@ component CartGoodsItem inherits Rectangle {
                 accepted(val) => { PosActions.set-goods-qty(root.index, val); }
             }
 
-            Button {
+            AppButton {
                 text: "+";
-                width: 34px;
+                width: Layout.touch ? 44px : 34px;
                 enabled: root.data.can-increment && !PosState.is-paused;
                 clicked => { PosActions.increment-goods(root.index); }
             }
 
             Rectangle { horizontal-stretch: 1; }
 
-            Button {
+            AppButton {
                 text: "Remove";
                 enabled: !PosState.is-paused;
                 clicked => { PosActions.remove-goods(root.index); }
@@ -156,19 +157,19 @@ component CartLoadItem inherits Rectangle {
         if root.data.is-pending : HorizontalLayout {
             spacing: 6px;
 
-            mark-sent-btn := Button {
+            mark-sent-btn := AppButton {
                 text: "Mark Sent";
                 clicked => { PosActions.open-mark-sent(root.index); }
             }
 
-            mark-failed-btn := Button {
+            mark-failed-btn := AppButton {
                 text: "Failed";
                 clicked => { PosActions.mark-load-failed(root.index); }
             }
 
             Rectangle { horizontal-stretch: 1; }
 
-            Button {
+            AppButton {
                 text: "Remove";
                 enabled: !PosState.is-paused;
                 clicked => { PosActions.remove-load(root.index); }
@@ -179,9 +180,9 @@ component CartLoadItem inherits Rectangle {
 
 export component PosCartPane inherits Rectangle {
     background: Theme.surface;
-    preferred-width: 440px;
-    min-width: 380px;
-    horizontal-stretch: 0;
+    preferred-width: Layout.compact ? 0px : (Layout.medium ? 350px : 440px);
+    min-width: Layout.compact ? 0px : (Layout.medium ? 330px : 380px);
+    horizontal-stretch: Layout.compact ? 1 : 0;
 
     VerticalLayout {
         // Header
@@ -189,64 +190,67 @@ export component PosCartPane inherits Rectangle {
             height: header-box.preferred-height;
             background: Theme.surface;
 
-            header-box := HorizontalLayout {
-                padding: 16px;
+            header-box := FlexboxLayout {
+                alignment: stretch;
+                cross-axis-alignment: center;
+                padding: Layout.pad;
                 spacing: 8px;
 
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 4px;
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 130px;
+                    alignment: start;
+                    spacing: 8px;
 
-                    HorizontalLayout {
-                        spacing: 8px;
+                    Text {
+                        text: PosState.sale-label;
+                        font-size: 1.125rem;
+                        font-weight: 700;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                    }
 
-                        Text {
-                            text: PosState.sale-label;
-                            font-size: 1.125rem;
-                            font-weight: 700;
-                            color: Theme.ink;
-                            vertical-alignment: center;
-                        }
+                    VerticalLayout {
+                        alignment: center;
 
-                        VerticalLayout {
-                            alignment: center;
-
-                            StatusPill {
-                                text: PosState.sale-status-text;
-                                tone: PosState.sale-status-tone;
-                            }
+                        StatusPill {
+                            text: PosState.sale-status-text;
+                            tone: PosState.sale-status-tone;
                         }
                     }
                 }
 
-                Rectangle { horizontal-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
 
-                if PosState.is-paused : VerticalLayout {
-                    alignment: center;
+                    if PosState.is-paused : VerticalLayout {
+                        alignment: center;
 
-                    PrimaryButton {
-                        text: "Resume";
-                        clicked => { PosActions.resume-paused(); }
+                        PrimaryButton {
+                            text: "Resume";
+                            clicked => { PosActions.resume-paused(); }
+                        }
                     }
-                }
 
-                if !PosState.is-paused : VerticalLayout {
-                    alignment: center;
+                    if !PosState.is-paused : VerticalLayout {
+                        alignment: center;
 
-                    hold-sale-btn := Button {
-                        text: "Hold";
-                        enabled: PosState.can-hold;
-                        clicked => { PosActions.hold-sale(); }
+                        hold-sale-btn := AppButton {
+                            text: "Hold";
+                            enabled: PosState.can-hold;
+                            clicked => { PosActions.hold-sale(); }
+                        }
                     }
-                }
 
-                VerticalLayout {
-                    alignment: center;
+                    VerticalLayout {
+                        alignment: center;
 
-                    cancel-sale-btn := Button {
-                        text: "Cancel";
-                        enabled: PosState.can-cancel;
-                        clicked => { PosActions.cancel-sale(); }
+                        cancel-sale-btn := AppButton {
+                            text: "Cancel";
+                            enabled: PosState.can-cancel;
+                            clicked => { PosActions.cancel-sale(); }
+                        }
                     }
                 }
             }
@@ -285,12 +289,14 @@ export component PosCartPane inherits Rectangle {
             }
         }
 
-        if PosState.goods.length > 0 || PosState.loads.length > 0 : ScrollView {
+        if PosState.goods.length > 0 || PosState.loads.length > 0 : cart-scroll := ScrollView {
             vertical-stretch: 1;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
             VerticalLayout {
+                width: cart-scroll.visible-width;
                 alignment: start;
-                padding: 16px;
+                padding: Layout.pad;
                 spacing: 12px;
 
                 if PosState.goods.length > 0 : VerticalLayout {
@@ -329,7 +335,10 @@ export component PosCartPane inherits Rectangle {
             }
 
             footer-box := VerticalLayout {
-                padding: 16px;
+                x: 0;
+                y: 0;
+                width: parent.width;
+                padding: Layout.pad;
                 spacing: 12px;
 
                 HorizontalLayout {
@@ -354,16 +363,8 @@ export component PosCartPane inherits Rectangle {
                     }
                 }
 
-                HorizontalLayout {
-                    spacing: 12px;
-
-                    Text {
-                        text: "Cash received (₱)";
-                        width: 132px;
-                        font-size: 0.8125rem;
-                        color: Theme.ink-2;
-                        vertical-alignment: center;
-                    }
+                FormRow {
+                    label: "Cash received (₱)";
 
                     cash-input := LineEdit {
                         horizontal-stretch: 1;
