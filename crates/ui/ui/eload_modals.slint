@@ -1,6 +1,6 @@
-import { LineEdit, ComboBox, Button } from "std-widgets.slint";
+import { LineEdit, ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { PrimaryButton, FormRow, ErrorBox, ModalFrame } from "components.slint";
+import { PrimaryButton, AppButton, FormRow, ErrorBox, ModalFrame } from "components.slint";
 import { ELoadState, ELoadActions, ELoadModalKind } from "eload_globals.slint";
 
 export component PromoModal inherits ModalFrame {
@@ -82,7 +82,7 @@ export component PromoModal inherits ModalFrame {
             spacing: 8px;
             alignment: end;
 
-            Button {
+            AppButton {
                 text: "Cancel";
                 clicked => { ELoadActions.close-modal(); }
             }

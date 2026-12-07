@@ -1,6 +1,6 @@
-import { LineEdit, ComboBox, Button } from "std-widgets.slint";
+import { LineEdit, ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { PrimaryButton, FormRow, ErrorBox, ModalFrame } from "components.slint";
+import { PrimaryButton, AppButton, FormRow, ErrorBox, ModalFrame } from "components.slint";
 import { InventoryState, InventoryActions, ModalKind } from "globals.slint";
 
 export component ProductModal inherits ModalFrame {
@@ -97,7 +97,7 @@ export component ProductModal inherits ModalFrame {
             spacing: 8px;
             alignment: end;
 
-            cancel-modal-btn := Button {
+            cancel-modal-btn := AppButton {
                 text: "Cancel";
                 clicked => { InventoryActions.close-modal(); }
             }
@@ -162,7 +162,7 @@ export component ReceiveBatchModal inherits ModalFrame {
             spacing: 8px;
             alignment: end;
 
-            Button {
+            AppButton {
                 text: "Cancel";
                 clicked => { InventoryActions.close-modal(); }
             }
@@ -206,7 +206,7 @@ export component DiscardBatchModal inherits ModalFrame {
             spacing: 8px;
             alignment: end;
 
-            Button {
+            AppButton {
                 text: "Cancel";
                 clicked => { InventoryActions.close-modal(); }
             }

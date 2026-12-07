@@ -1,6 +1,6 @@
-import { LineEdit, ComboBox, Button, ListView } from "std-widgets.slint";
+import { LineEdit, ComboBox, ListView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
-import { PrimaryButton, FilterChip, FormRow, ErrorBox, ModalFrame } from "components.slint";
+import { PrimaryButton, AppButton, FilterChip, FormRow, ErrorBox, ModalFrame } from "components.slint";
 import { PosState, PosActions, PosModalKind } from "pos_globals.slint";
 
 export component AddLoadModal inherits ModalFrame {
@@ -35,7 +35,7 @@ export component AddLoadModal inherits ModalFrame {
         FormRow {
             label: "Load type";
 
-            HorizontalLayout {
+            FlexboxLayout {
                 horizontal-stretch: 1;
                 alignment: start;
                 spacing: 8px;
@@ -163,7 +163,7 @@ export component AddLoadModal inherits ModalFrame {
             spacing: 8px;
             alignment: end;
 
-            Button {
+            AppButton {
                 text: "Cancel";
                 clicked => { PosActions.close-modal(); }
             }
@@ -208,7 +208,7 @@ export component ResolveLoadModal inherits ModalFrame {
             spacing: 8px;
             alignment: end;
 
-            Button {
+            AppButton {
                 text: "Cancel";
                 clicked => { PosActions.close-modal(); }
             }
@@ -247,9 +247,9 @@ export component HeldSalesModal inherits ModalFrame {
             height: 240px;
 
             for sale[i] in PosState.held-sales : Rectangle {
-                height: 64px;
+                height: max(64px, sale-row.preferred-height + 12px);
 
-                HorizontalLayout {
+                sale-row := HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 8px;
                     spacing: 12px;
@@ -303,7 +303,7 @@ export component HeldSalesModal inherits ModalFrame {
         HorizontalLayout {
             alignment: end;
 
-            Button {
+            AppButton {
                 text: "Close";
                 clicked => { PosActions.close-modal(); }
             }

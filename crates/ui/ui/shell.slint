@@ -1,6 +1,5 @@
-import { Button } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
-import { StatusPill, PrimaryButton, NavTab } from "components.slint";
+import { StatusPill, PrimaryButton, AppButton, IconButton, NavTab } from "components.slint";
 import { InventoryState, InventoryActions } from "globals.slint";
 import { AppScreen, AppState, AppActions, PosState, PosActions } from "pos_globals.slint";
 import { ELoadState, ELoadActions } from "eload_globals.slint";
@@ -35,7 +34,7 @@ component BottomTab inherits Rectangle {
 }
 
 export component TopBar inherits Rectangle {
-    height: 56px;
+    height: Layout.touch ? 60px : 56px;
     background: Theme.surface;
 
     HorizontalLayout {
@@ -117,7 +116,7 @@ export component TopBar inherits Rectangle {
             VerticalLayout {
                 alignment: center;
 
-                held-sales-btn := Button {
+                held-sales-btn := AppButton {
                     text: Layout.wide
                         ? "Held Sales (\{PosState.held-count})"
                         : "Held (\{PosState.held-count})";
@@ -156,8 +155,9 @@ export component TopBar inherits Rectangle {
         VerticalLayout {
             alignment: center;
 
-            settings-btn := Button {
-                text: "Settings";
+            settings-btn := IconButton {
+                icon: @image-url("icons/settings.svg");
+                label-accessible: "Settings";
                 clicked => { SettingsState.open = true; }
             }
         }
@@ -171,7 +171,7 @@ export component TopBar inherits Rectangle {
 }
 
 export component CompactAppBar inherits Rectangle {
-    height: 52px;
+    height: 56px;
     background: Theme.surface;
 
     HorizontalLayout {
@@ -182,7 +182,7 @@ export component CompactAppBar inherits Rectangle {
         if Nav.detail-open() : VerticalLayout {
             alignment: center;
 
-            compact-back-btn := Button {
+            compact-back-btn := AppButton {
                 text: "‹ Back";
                 clicked => { Nav.back(); }
             }
@@ -207,7 +207,7 @@ export component CompactAppBar inherits Rectangle {
             VerticalLayout {
                 alignment: center;
 
-                Button {
+                AppButton {
                     text: "Held (\{PosState.held-count})";
                     clicked => { PosActions.open-held-sales(); }
                 }
@@ -244,8 +244,9 @@ export component CompactAppBar inherits Rectangle {
         VerticalLayout {
             alignment: center;
 
-            compact-settings-btn := Button {
-                text: "Settings";
+            compact-settings-btn := IconButton {
+                icon: @image-url("icons/settings.svg");
+                label-accessible: "Settings";
                 clicked => { SettingsState.open = true; }
             }
         }
@@ -325,7 +326,7 @@ export component StatusBar inherits Rectangle {
     in property <length> bottom-inset: 0px;
     callback dismiss-banner();
 
-    height: 36px + root.bottom-inset;
+    height: (Layout.touch ? 48px : 36px) + root.bottom-inset;
     background: Theme.surface;
 
     Rectangle {
@@ -370,7 +371,7 @@ export component StatusBar inherits Rectangle {
             VerticalLayout {
                 alignment: center;
 
-                Button {
+                AppButton {
                     text: "Dismiss";
                     clicked => { root.dismiss-banner(); }
                 }
@@ -385,7 +386,7 @@ export component BannerStrip inherits Rectangle {
     callback dismiss();
 
     background: Theme.badge-bg(root.tone);
-    height: max(40px, strip-layout.preferred-height);
+    height: max(52px, strip-layout.preferred-height);
 
     Rectangle {
         y: 0;
@@ -413,7 +414,7 @@ export component BannerStrip inherits Rectangle {
         VerticalLayout {
             alignment: center;
 
-            Button {
+            AppButton {
                 text: "Dismiss";
                 clicked => { root.dismiss(); }
             }

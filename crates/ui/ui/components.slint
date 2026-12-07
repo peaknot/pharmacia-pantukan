@@ -1,4 +1,6 @@
+import { Button, ScrollView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
+import { Layout } from "layout.slint";
 
 export component StatusPill inherits Rectangle {
     in property <string> text;
@@ -29,10 +31,11 @@ export component FilterChip inherits Rectangle {
     in property <bool> active;
     callback clicked();
 
+    min-height: Layout.touch ? 38px : 30px;
     background: root.active ? Theme.accent : (touch.has-hover ? Theme.surface-alt : Theme.surface);
     border-color: root.active ? Theme.accent : Theme.border;
     border-width: 1px;
-    border-radius: 14px;
+    border-radius: Layout.touch ? 19px : 14px;
     animate background { duration: 150ms; }
 
     HorizontalLayout {
@@ -63,7 +66,7 @@ export component PrimaryButton inherits Rectangle {
     background: (root.enabled && touch.has-hover) ? Theme.accent-hover : Theme.accent;
     opacity: root.enabled ? 1.0 : 0.5;
     border-radius: 6px;
-    min-height: 36px;
+    min-height: Layout.touch-target;
     preferred-width: label.preferred-width + 32px;
     animate background { duration: 150ms; }
     animate opacity { duration: 150ms; }
@@ -84,6 +87,80 @@ export component PrimaryButton inherits Rectangle {
     }
 }
 
+export component AppButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    min-width: btn.min-width;
+    preferred-width: btn.preferred-width;
+    min-height: Layout.touch ? max(Layout.touch-target, btn.min-height) : btn.min-height;
+    preferred-height: Layout.touch ? max(Layout.touch-target, btn.preferred-height) : btn.preferred-height;
+    forward-focus: btn;
+
+    btn := Button {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> glyph;
+    in property <string> label-accessible;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    private property <length> box-size: Layout.touch ? Layout.touch-target : 36px;
+
+    width: root.box-size;
+    height: root.box-size;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: (root.enabled && touch.has-hover) ? Theme.hover : Theme.surface;
+    opacity: root.enabled ? 1.0 : 0.5;
+    animate background { duration: 150ms; }
+
+    accessible-role: button;
+    accessible-label: root.label-accessible;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    if root.icon.width > 0 && root.icon.height > 0 : Image {
+        width: 18px;
+        height: 18px;
+        source: root.icon;
+        colorize: Theme.ink-2;
+    }
+
+    if root.glyph != "" : Text {
+        text: root.glyph;
+        color: Theme.ink;
+        font-size: 1rem;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component NavTab inherits Rectangle {
     in property <string> label;
     in property <bool> active;
@@ -91,7 +168,7 @@ export component NavTab inherits Rectangle {
 
     background: root.active ? Theme.accent-tint : (touch.has-hover ? Theme.hover : transparent);
     border-radius: 6px;
-    min-height: 34px;
+    min-height: Layout.touch ? 42px : 34px;
     preferred-width: text-label.preferred-width + 28px;
     animate background { duration: 150ms; }
 
@@ -110,16 +187,114 @@ export component NavTab inherits Rectangle {
     }
 }
 
-export component FormRow inherits HorizontalLayout {
-    in property <string> label;
-    spacing: 12px;
+export component SegmentedControl inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> current-index: 0;
+    callback selected(int);
 
-    Text {
-        text: root.label;
-        width: 132px;
-        font-size: 0.8125rem;
-        color: Theme.ink-2;
-        vertical-alignment: center;
+    height: Layout.touch ? Layout.touch-target : 36px;
+    background: Theme.surface-alt;
+    border-color: Theme.border;
+    border-width: 1px;
+    border-radius: 8px;
+
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+
+        for option[idx] in root.options : Rectangle {
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            border-radius: 6px;
+            background: idx == root.current-index ? Theme.accent
+                : (seg-touch.has-hover ? Theme.hover : transparent);
+            animate background { duration: 150ms; }
+
+            Text {
+                text: option;
+                color: idx == root.current-index ? #FFFFFF : Theme.ink;
+                font-size: 0.8125rem;
+                font-weight: idx == root.current-index ? 700 : 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            seg-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if (root.current-index != idx) {
+                        root.current-index = idx;
+                        root.selected(idx);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component CartSummaryBar inherits Rectangle {
+    in property <string> summary-text;
+    in property <string> total-text;
+    callback clicked();
+
+    height: 52px;
+    background: touch.has-hover ? Theme.accent-hover : Theme.accent;
+    animate background { duration: 150ms; }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
+
+        Text {
+            text: "\{root.summary-text} · \{root.total-text}";
+            color: #FFFFFF;
+            font-size: 0.9375rem;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        Text {
+            text: "View Cart ›";
+            color: #FFFFFF;
+            font-size: 0.875rem;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component FormRow inherits FlexboxLayout {
+    in property <string> label;
+
+    flex-wrap: no-wrap;
+    flex-direction: Layout.compact ? column : row;
+    alignment: Layout.compact ? start : stretch;
+    spacing: Layout.compact ? 4px : 12px;
+
+    Rectangle {
+        width: Layout.compact ? root.width : 132px;
+        min-height: label-text.preferred-height;
+        horizontal-stretch: 0;
+
+        label-text := Text {
+            x: 0;
+            width: parent.width;
+            height: parent.height;
+            text: root.label;
+            font-size: 0.8125rem;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+            overflow: elide;
+        }
     }
 
     @children
@@ -165,29 +340,68 @@ export component ModalFrame inherits Rectangle {
             clicked => { root.escape(); }
         }
 
-        Rectangle {
-            width: root.card-width;
-            height: body.preferred-height;
+        card := Rectangle {
+            x: Layout.compact ? 0px : (root.width - self.width) / 2;
+            y: Layout.compact ? 0px : (root.height - self.height) / 2;
+            width: Layout.compact ? root.width : min(root.card-width, root.width - 32px);
+            height: Layout.compact
+                ? root.height
+                : min(header.preferred-height + content.preferred-height, root.height - 32px);
             background: Theme.surface;
-            border-radius: 12px;
+            border-radius: Layout.compact ? 0px : 12px;
             border-color: Theme.border;
-            border-width: 1px;
+            border-width: Layout.compact ? 0px : 1px;
+            clip: true;
 
             // Swallow clicks inside the card.
             TouchArea { }
 
-            body := VerticalLayout {
-                padding: 24px;
-                spacing: 16px;
+            VerticalLayout {
+                header := HorizontalLayout {
+                    padding-left: Layout.compact ? 16px : 24px;
+                    padding-right: Layout.compact ? 16px : 24px;
+                    padding-top: Layout.compact ? 12px : 24px;
+                    padding-bottom: Layout.compact ? 12px : 8px;
+                    spacing: 12px;
 
-                Text {
-                    text: root.title;
-                    font-size: 1.125rem;
-                    font-weight: 700;
-                    color: Theme.ink;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.title;
+                        font-size: 1.125rem;
+                        font-weight: 700;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    if Layout.compact : IconButton {
+                        glyph: "✕";
+                        label-accessible: "Close";
+                        clicked => { root.escape(); }
+                    }
                 }
 
-                @children
+                if Layout.compact : Rectangle {
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                scroll := ScrollView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+
+                    content := VerticalLayout {
+                        width: scroll.visible-width;
+                        alignment: start;
+                        padding-left: Layout.compact ? 16px : 24px;
+                        padding-right: Layout.compact ? 16px : 24px;
+                        padding-top: Layout.compact ? 16px : 8px;
+                        padding-bottom: 24px;
+                        spacing: 16px;
+
+                        @children
+                    }
+                }
             }
         }
     }
