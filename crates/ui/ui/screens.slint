@@ -1,0 +1,179 @@
+import { Theme } from "theme.slint";
+import { Layout, Nav } from "layout.slint";
+import { DetailPage } from "shell.slint";
+import { ProductListPane } from "product_list.slint";
+import { ProductInspectorPane } from "inspector.slint";
+import { PosCatalogPane } from "pos_catalog.slint";
+import { PosCartPane } from "pos_cart.slint";
+import { ELoadPromoPane, ELoadMarkupPane } from "eload_catalog.slint";
+import { SalesListPane } from "sales_list.slint";
+import { SalesInspectorPane } from "sales_inspector.slint";
+
+export component PosScreen inherits Rectangle {
+    clip: true;
+
+    if !Layout.compact : HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+
+        PosCatalogPane { horizontal-stretch: 1; }
+
+        Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
+
+        PosCartPane { }
+    }
+
+    if Layout.compact : Rectangle {
+        width: parent.width;
+        height: parent.height;
+
+        PosCatalogPane {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+        }
+
+        if Nav.pos-cart : DetailPage {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+
+            PosCartPane {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+            }
+        }
+    }
+}
+
+export component SalesScreen inherits Rectangle {
+    clip: true;
+
+    if !Layout.compact : HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+
+        SalesListPane { horizontal-stretch: 1; }
+
+        Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
+
+        SalesInspectorPane { }
+    }
+
+    if Layout.compact : Rectangle {
+        width: parent.width;
+        height: parent.height;
+
+        SalesListPane {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+        }
+
+        if Nav.sales-detail : DetailPage {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+
+            SalesInspectorPane {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+            }
+        }
+    }
+}
+
+export component InventoryScreen inherits Rectangle {
+    clip: true;
+
+    if !Layout.compact : HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+
+        ProductListPane { horizontal-stretch: 1; }
+
+        Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
+
+        ProductInspectorPane { }
+    }
+
+    if Layout.compact : Rectangle {
+        width: parent.width;
+        height: parent.height;
+
+        ProductListPane {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+        }
+
+        if Nav.inventory-detail : DetailPage {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+
+            ProductInspectorPane {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+            }
+        }
+    }
+}
+
+export component ELoadScreen inherits Rectangle {
+    clip: true;
+
+    if !Layout.compact : HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+
+        ELoadPromoPane { horizontal-stretch: 1; }
+
+        Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
+
+        ELoadMarkupPane { }
+    }
+
+    if Layout.compact : Rectangle {
+        width: parent.width;
+        height: parent.height;
+
+        if !Nav.eload-markup : ELoadPromoPane {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+        }
+
+        if Nav.eload-markup : ELoadMarkupPane {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+        }
+    }
+}

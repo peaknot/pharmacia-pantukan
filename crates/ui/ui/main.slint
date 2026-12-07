@@ -1,6 +1,15 @@
-import { Button } from "std-widgets.slint";
-import { Theme, BadgeTone } from "theme.slint";
-import { StatusPill, PrimaryButton, NavTab } from "components.slint";
+import { Theme, ThemePreference, BadgeTone } from "theme.slint";
+import {
+    LayoutMode,
+    LayoutChoice,
+    TextSize,
+    Layout,
+    Nav,
+    SettingsState,
+    SettingsActions,
+} from "layout.slint";
+import { TopBar, CompactAppBar, BottomNav, StatusBar, BannerStrip } from "shell.slint";
+import { PosScreen, SalesScreen, InventoryScreen, ELoadScreen } from "screens.slint";
 import { InventoryState, InventoryActions, ModalKind, ProductRow, BatchRow, SelectedProductDetail } from "globals.slint";
 import {
     AppScreen,
@@ -21,13 +30,8 @@ import {
     ELoadState,
     ELoadActions,
 } from "eload_globals.slint";
-import { ProductListPane } from "product_list.slint";
-import { ProductInspectorPane } from "inspector.slint";
 import { ProductModal, ReceiveBatchModal, DiscardBatchModal } from "modals.slint";
-import { PosCatalogPane } from "pos_catalog.slint";
-import { PosCartPane } from "pos_cart.slint";
 import { AddLoadModal, ResolveLoadModal, HeldSalesModal } from "pos_modals.slint";
-import { ELoadPromoPane, ELoadMarkupPane } from "eload_catalog.slint";
 import { PromoModal } from "eload_modals.slint";
 import {
     SalesModalKind,
@@ -40,12 +44,19 @@ import {
     SalesState,
     SalesActions,
 } from "sales_globals.slint";
-import { SalesListPane } from "sales_list.slint";
-import { SalesInspectorPane } from "sales_inspector.slint";
 import { RefundModal } from "sales_modals.slint";
 
 export {
+    Theme,
+    ThemePreference,
     BadgeTone,
+    LayoutMode,
+    LayoutChoice,
+    TextSize,
+    Layout,
+    Nav,
+    SettingsState,
+    SettingsActions,
     ModalKind,
     ProductRow,
     BatchRow,
@@ -83,11 +94,17 @@ export component MainWindow inherits Window {
         : AppState.screen == AppScreen.sales ? "Pharmacia Pantukan — Sales"
         : AppState.screen == AppScreen.eload ? "Pharmacia Pantukan — E-Load"
         : "Pharmacia Pantukan — Inventory";
-    min-width: 960px;
-    min-height: 620px;
+    min-width: 360px;
+    min-height: 560px;
     preferred-width: 1180px;
     preferred-height: 760px;
     background: Theme.bg;
+    default-font-size: Layout.text-size == TextSize.normal ? 0px
+        : Layout.text-size == TextSize.large ? 14px
+        : 16px;
+
+    init => { Layout.window-width = self.width; }
+    changed width => { Layout.window-width = self.width; }
 
     private property <string> active-banner-text: AppState.screen == AppScreen.pos
         ? PosState.banner-text
@@ -100,245 +117,46 @@ export component MainWindow inherits Window {
         : AppState.screen == AppScreen.eload ? ELoadState.banner-tone
         : InventoryState.banner-tone;
 
+    function dismiss-active-banner() {
+        if (AppState.screen == AppScreen.pos) {
+            PosActions.dismiss-banner();
+        } else if (AppState.screen == AppScreen.sales) {
+            SalesActions.dismiss-banner();
+        } else if (AppState.screen == AppScreen.eload) {
+            ELoadActions.dismiss-banner();
+        } else {
+            InventoryActions.dismiss-banner();
+        }
+    }
+
     VerticalLayout {
-        // Top bar
-        Rectangle {
-            height: 56px;
-            background: Theme.surface;
+        padding-top: root.safe-area-insets.top;
+        padding-left: root.safe-area-insets.left;
+        padding-right: root.safe-area-insets.right;
 
-            HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                spacing: 12px;
+        if !Layout.compact : TopBar { }
+        if Layout.compact : CompactAppBar { }
 
-                Text {
-                    text: "Pharmacia Pantukan";
-                    font-size: 1.125rem;
-                    font-weight: 700;
-                    color: Theme.accent;
-                    vertical-alignment: center;
-                }
+        if AppState.screen == AppScreen.pos : PosScreen { vertical-stretch: 1; }
+        if AppState.screen == AppScreen.sales : SalesScreen { vertical-stretch: 1; }
+        if AppState.screen == AppScreen.inventory : InventoryScreen { vertical-stretch: 1; }
+        if AppState.screen == AppScreen.eload : ELoadScreen { vertical-stretch: 1; }
 
-                VerticalLayout {
-                    alignment: center;
-
-                    Rectangle {
-                        width: 1px;
-                        height: 24px;
-                        background: Theme.border;
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-
-                    HorizontalLayout {
-                        spacing: 6px;
-
-                        pos-tab := NavTab {
-                            label: "POS";
-                            active: AppState.screen == AppScreen.pos;
-                            clicked => {
-                                AppState.screen = AppScreen.pos;
-                                AppActions.select-screen(AppScreen.pos);
-                            }
-                        }
-
-                        sales-tab := NavTab {
-                            label: "Sales";
-                            active: AppState.screen == AppScreen.sales;
-                            clicked => {
-                                AppState.screen = AppScreen.sales;
-                                AppActions.select-screen(AppScreen.sales);
-                            }
-                        }
-
-                        inventory-tab := NavTab {
-                            label: "Inventory";
-                            active: AppState.screen == AppScreen.inventory;
-                            clicked => {
-                                AppState.screen = AppScreen.inventory;
-                                AppActions.select-screen(AppScreen.inventory);
-                            }
-                        }
-
-                        eload-tab := NavTab {
-                            label: "E-Load";
-                            active: AppState.screen == AppScreen.eload;
-                            clicked => {
-                                AppState.screen = AppScreen.eload;
-                                AppActions.select-screen(AppScreen.eload);
-                            }
-                        }
-                    }
-                }
-
-                Rectangle { horizontal-stretch: 1; }
-
-                if AppState.screen == AppScreen.pos : HorizontalLayout {
-                    spacing: 8px;
-
-                    VerticalLayout {
-                        alignment: center;
-
-                        held-sales-btn := Button {
-                            text: "Held Sales (\{PosState.held-count})";
-                            clicked => { PosActions.open-held-sales(); }
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-
-                        new-sale-btn := PrimaryButton {
-                            text: "+ New Sale";
-                            clicked => { PosActions.new-sale(); }
-                        }
-                    }
-                }
-
-                if AppState.screen == AppScreen.inventory : VerticalLayout {
-                    alignment: center;
-
-                    new-product-btn := PrimaryButton {
-                        text: "+ New Product";
-                        clicked => { InventoryActions.open-create-product(); }
-                    }
-                }
-
-                if AppState.screen == AppScreen.eload : VerticalLayout {
-                    alignment: center;
-
-                    new-promo-btn := PrimaryButton {
-                        text: "+ New Promo";
-                        clicked => { ELoadActions.open-create-promo(); }
-                    }
-                }
-            }
-
-            Rectangle {
-                y: parent.height - 1px;
-                height: 1px;
-                background: Theme.border;
-            }
+        if !Layout.compact : StatusBar {
+            banner-text: root.active-banner-text;
+            banner-tone: root.active-banner-tone;
+            bottom-inset: root.safe-area-insets.bottom;
+            dismiss-banner => { root.dismiss-active-banner(); }
         }
 
-        // Main workspace
-        if AppState.screen == AppScreen.pos : HorizontalLayout {
-            vertical-stretch: 1;
-
-            PosCatalogPane { horizontal-stretch: 1; }
-
-            Rectangle {
-                width: 1px;
-                background: Theme.border;
-            }
-
-            PosCartPane { }
+        if Layout.compact && root.active-banner-text != "" : BannerStrip {
+            text: root.active-banner-text;
+            tone: root.active-banner-tone;
+            dismiss => { root.dismiss-active-banner(); }
         }
 
-        if AppState.screen == AppScreen.sales : HorizontalLayout {
-            vertical-stretch: 1;
-
-            SalesListPane { horizontal-stretch: 1; }
-
-            Rectangle {
-                width: 1px;
-                background: Theme.border;
-            }
-
-            SalesInspectorPane { }
-        }
-
-        if AppState.screen == AppScreen.inventory : HorizontalLayout {
-            vertical-stretch: 1;
-
-            ProductListPane { horizontal-stretch: 1; }
-
-            Rectangle {
-                width: 1px;
-                background: Theme.border;
-            }
-
-            ProductInspectorPane { }
-        }
-
-        if AppState.screen == AppScreen.eload : HorizontalLayout {
-            vertical-stretch: 1;
-
-            ELoadPromoPane { horizontal-stretch: 1; }
-
-            Rectangle {
-                width: 1px;
-                background: Theme.border;
-            }
-
-            ELoadMarkupPane { }
-        }
-
-        // Status bar
-        Rectangle {
-            height: 36px;
-            background: Theme.surface;
-
-            Rectangle {
-                y: 0;
-                height: 1px;
-                background: Theme.border;
-            }
-
-            HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                spacing: 12px;
-
-                Text {
-                    text: AppState.screen == AppScreen.pos
-                        ? "\{PosState.product-count} active products · \{PosState.held-count} held"
-                        : AppState.screen == AppScreen.sales
-                        ? "\{SalesState.sale-count} completed sales shown"
-                        : AppState.screen == AppScreen.eload
-                        ? "\{ELoadState.promo-count} promos shown · Smart/TNT \{ELoadState.smart-markup-display} · Globe/TM \{ELoadState.globe-markup-display}"
-                        : "\{InventoryState.product-count} products shown";
-                    font-size: 0.8125rem;
-                    color: Theme.ink-2;
-                    vertical-alignment: center;
-                }
-
-                Rectangle { horizontal-stretch: 1; }
-
-                if root.active-banner-text != "" : HorizontalLayout {
-                    spacing: 8px;
-
-                    VerticalLayout {
-                        alignment: center;
-
-                        StatusPill {
-                            text: root.active-banner-text;
-                            tone: root.active-banner-tone;
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-
-                        Button {
-                            text: "Dismiss";
-                            clicked => {
-                                if (AppState.screen == AppScreen.pos) {
-                                    PosActions.dismiss-banner();
-                                } else if (AppState.screen == AppScreen.sales) {
-                                    SalesActions.dismiss-banner();
-                                } else if (AppState.screen == AppScreen.eload) {
-                                    ELoadActions.dismiss-banner();
-                                } else {
-                                    InventoryActions.dismiss-banner();
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if Layout.compact : BottomNav {
+            bottom-inset: root.safe-area-insets.bottom;
         }
     }
 

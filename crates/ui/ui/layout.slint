@@ -1,0 +1,68 @@
+import { AppScreen, AppState } from "pos_globals.slint";
+
+export enum LayoutMode { compact, medium, wide }
+export enum LayoutChoice { auto, compact, medium, wide }
+export enum TextSize { normal, large, larger }
+
+export global Layout {
+    in-out property <LayoutChoice> choice: LayoutChoice.auto;
+    in-out property <TextSize> text-size: TextSize.normal;
+    in-out property <length> window-width: 1180px;
+
+    out property <LayoutMode> mode:
+          choice == LayoutChoice.compact ? LayoutMode.compact
+        : choice == LayoutChoice.medium ? LayoutMode.medium
+        : choice == LayoutChoice.wide ? LayoutMode.wide
+        : window-width < 640px ? LayoutMode.compact
+        : window-width < 1024px ? LayoutMode.medium
+        : LayoutMode.wide;
+    out property <bool> compact: mode == LayoutMode.compact;
+    out property <bool> medium: mode == LayoutMode.medium;
+    out property <bool> wide: mode == LayoutMode.wide;
+    out property <bool> touch: mode != LayoutMode.wide;
+
+    out property <length> touch-target: touch ? 44px : 36px;
+    out property <length> pad: compact ? 12px : 16px;
+    out property <float> text-scale: text-size == TextSize.large ? 1.15
+        : text-size == TextSize.larger ? 1.3 : 1.0;
+}
+
+// UI-only navigation state for compact sub-views. Rust does not touch it.
+export global Nav {
+    in-out property <bool> inventory-detail: false;
+    in-out property <bool> sales-detail: false;
+    in-out property <bool> pos-cart: false;
+    in-out property <bool> eload-markup: false;
+    in-out property <bool> inventory-filters-open: false;
+
+    pure public function detail-open() -> bool {
+        return (AppState.screen == AppScreen.inventory && inventory-detail)
+            || (AppState.screen == AppScreen.sales && sales-detail)
+            || (AppState.screen == AppScreen.pos && pos-cart);
+    }
+
+    public function back() {
+        if (AppState.screen == AppScreen.inventory) {
+            inventory-detail = false;
+        } else if (AppState.screen == AppScreen.sales) {
+            sales-detail = false;
+        } else if (AppState.screen == AppScreen.pos) {
+            pos-cart = false;
+        }
+    }
+
+    public function reset-overlays() {
+        inventory-detail = false;
+        sales-detail = false;
+        pos-cart = false;
+    }
+}
+
+export global SettingsState {
+    in-out property <bool> open: false;
+    in property <string> error-text;
+}
+
+export global SettingsActions {
+    callback save();
+}
