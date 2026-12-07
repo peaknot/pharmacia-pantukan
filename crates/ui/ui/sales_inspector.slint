@@ -1,11 +1,13 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
+import { Layout } from "layout.slint";
 import { StatusPill, PrimaryButton } from "components.slint";
 import { SalesState, SalesActions } from "sales_globals.slint";
 
 component Metric inherits VerticalLayout {
     in property <string> label;
     in property <string> value;
+    in property <bool> compact: false;
     preferred-width: 0px;
     spacing: 2px;
 
@@ -14,13 +16,15 @@ component Metric inherits VerticalLayout {
         font-size: 0.6875rem;
         font-weight: 700;
         color: Theme.ink-2;
+        overflow: elide;
     }
 
     Text {
         text: root.value;
-        font-size: 1.125rem;
+        font-size: root.compact ? 1rem : 1.125rem;
         font-weight: 700;
         color: Theme.ink;
+        overflow: elide;
     }
 }
 
@@ -32,9 +36,11 @@ component SectionLabel inherits Text {
 
 export component SalesInspectorPane inherits Rectangle {
     background: Theme.surface;
-    preferred-width: 410px;
-    min-width: 360px;
-    horizontal-stretch: 0;
+    preferred-width: Layout.compact ? 0px : (Layout.medium ? 330px : 410px);
+    min-width: Layout.compact ? 0px : (Layout.medium ? 300px : 360px);
+    horizontal-stretch: Layout.compact ? 1 : 0;
+
+    private property <bool> narrow-metrics: Layout.touch;
 
     if !SalesState.detail.has-selection : Text {
         text: "Select a completed sale to view items and refunds.";
@@ -46,7 +52,7 @@ export component SalesInspectorPane inherits Rectangle {
     }
 
     if SalesState.detail.has-selection : VerticalLayout {
-        padding: 16px;
+        padding: Layout.pad;
         spacing: 16px;
 
         // Header
@@ -112,11 +118,11 @@ export component SalesInspectorPane inherits Rectangle {
 
             metrics := HorizontalLayout {
                 padding: 12px;
-                spacing: 16px;
+                spacing: root.narrow-metrics ? 8px : 16px;
 
-                Metric { horizontal-stretch: 1; label: "GROSS TOTAL"; value: SalesState.detail.gross-total; }
-                Metric { horizontal-stretch: 1; label: "REFUNDED"; value: SalesState.detail.refunded-total; }
-                Metric { horizontal-stretch: 1; label: "NET TOTAL"; value: SalesState.detail.net-total; }
+                Metric { horizontal-stretch: 1; compact: root.narrow-metrics; label: "GROSS TOTAL"; value: SalesState.detail.gross-total; }
+                Metric { horizontal-stretch: 1; compact: root.narrow-metrics; label: "REFUNDED"; value: SalesState.detail.refunded-total; }
+                Metric { horizontal-stretch: 1; compact: root.narrow-metrics; label: "NET TOTAL"; value: SalesState.detail.net-total; }
             }
         }
 

@@ -1,6 +1,7 @@
-import { ListView, Button } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
-import { StatusPill, PrimaryButton } from "components.slint";
+import { Layout } from "layout.slint";
+import { StatusPill, PrimaryButton, AppButton } from "components.slint";
 import { InventoryState, InventoryActions } from "globals.slint";
 
 component Metric inherits VerticalLayout {
@@ -26,9 +27,9 @@ component Metric inherits VerticalLayout {
 
 export component ProductInspectorPane inherits Rectangle {
     background: Theme.surface;
-    preferred-width: 390px;
-    min-width: 340px;
-    horizontal-stretch: 0;
+    preferred-width: Layout.compact ? 0px : (Layout.medium ? 320px : 390px);
+    min-width: Layout.compact ? 0px : (Layout.medium ? 300px : 340px);
+    horizontal-stretch: Layout.compact ? 1 : 0;
 
     if !InventoryState.detail.has-selection : Text {
         text: "Select a product to inspect pricing and stock batches.";
@@ -40,7 +41,7 @@ export component ProductInspectorPane inherits Rectangle {
     }
 
     if InventoryState.detail.has-selection : VerticalLayout {
-        padding: 16px;
+        padding: Layout.pad;
         spacing: 16px;
 
         // Header
@@ -84,7 +85,7 @@ export component ProductInspectorPane inherits Rectangle {
             VerticalLayout {
                 alignment: start;
 
-                edit-product-btn := Button {
+                edit-product-btn := AppButton {
                     text: "Edit";
                     clicked => { InventoryActions.open-edit-product(); }
                 }
@@ -145,26 +146,33 @@ export component ProductInspectorPane inherits Rectangle {
                     Metric { horizontal-stretch: 1; label: "ON HAND"; value: InventoryState.detail.on-hand; }
                 }
 
-                HorizontalLayout {
+                FlexboxLayout {
+                    alignment: stretch;
+                    cross-axis-alignment: center;
                     spacing: 8px;
 
                     Text {
+                        horizontal-stretch: 1;
+                        min-width: 80px;
                         text: "Next expiry";
                         font-size: 0.8125rem;
                         color: Theme.ink-2;
                         vertical-alignment: center;
                     }
 
-                    Rectangle { horizontal-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
 
-                    if InventoryState.detail.expired-warning-text != "" : StatusPill {
-                        text: InventoryState.detail.expired-warning-text;
-                        tone: BadgeTone.danger;
-                    }
+                        if InventoryState.detail.expired-warning-text != "" : StatusPill {
+                            text: InventoryState.detail.expired-warning-text;
+                            tone: BadgeTone.danger;
+                        }
 
-                    StatusPill {
-                        text: InventoryState.detail.next-expiry-text;
-                        tone: InventoryState.detail.next-expiry-tone;
+                        StatusPill {
+                            text: InventoryState.detail.next-expiry-text;
+                            tone: InventoryState.detail.next-expiry-tone;
+                        }
                     }
                 }
             }
@@ -252,7 +260,7 @@ export component ProductInspectorPane inherits Rectangle {
                         if batch.can-discard : HorizontalLayout {
                             alignment: end;
 
-                            Button {
+                            AppButton {
                                 text: "Discard";
                                 clicked => { InventoryActions.open-discard-batch(batch-idx); }
                             }

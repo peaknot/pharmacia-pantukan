@@ -1,6 +1,7 @@
-import { LineEdit, ListView, Button } from "std-widgets.slint";
+import { LineEdit, ListView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
-import { StatusPill, FilterChip } from "components.slint";
+import { Layout, Nav } from "layout.slint";
+import { StatusPill, FilterChip, AppButton } from "components.slint";
 import { SalesState, SalesActions, CompletedSaleRow } from "sales_globals.slint";
 
 component SaleRowItem inherits Rectangle {
@@ -8,12 +9,14 @@ component SaleRowItem inherits Rectangle {
     in property <CompletedSaleRow> data;
     callback clicked();
 
-    height: 60px;
+    private property <bool> stacked: root.width < 520px;
+
+    height: root.stacked ? max(68px, stacked-layout.preferred-height) : 60px;
     background: root.index == SalesState.selected-row ? Theme.selected
         : (touch.has-hover ? Theme.hover : transparent);
     animate background { duration: 150ms; }
 
-    HorizontalLayout {
+    if !root.stacked : HorizontalLayout {
         padding-left: 16px;
         padding-right: 16px;
         spacing: 8px;
@@ -72,6 +75,65 @@ component SaleRowItem inherits Rectangle {
         }
     }
 
+    stacked-layout := HorizontalLayout {
+        visible: root.stacked;
+        padding-left: Layout.pad;
+        padding-right: Layout.pad;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 10px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.data.title;
+                font-size: 0.9375rem;
+                font-weight: 600;
+                color: Theme.ink;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.data.summary;
+                font-size: 0.8125rem;
+                color: Theme.ink-2;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.data.completed-at;
+                font-size: 0.75rem;
+                color: Theme.ink-2;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+
+            Text {
+                text: root.data.total;
+                font-size: 0.9375rem;
+                font-weight: 700;
+                color: Theme.ink;
+                horizontal-alignment: right;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+
+                StatusPill {
+                    text: root.data.status-text;
+                    tone: root.data.status-tone;
+                }
+            }
+        }
+    }
+
     Rectangle {
         y: parent.height - 1px;
         height: 1px;
@@ -95,9 +157,13 @@ export component SalesListPane inherits Rectangle {
     background: Theme.surface;
 
     VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
         // Toolbar
         VerticalLayout {
-            padding: 16px;
+            padding: Layout.pad;
             spacing: 12px;
 
             HorizontalLayout {
@@ -110,15 +176,14 @@ export component SalesListPane inherits Rectangle {
                     edited(value) => { SalesActions.search-edited(value); }
                 }
 
-                if SalesState.has-active-filters : Button {
+                if SalesState.has-active-filters : AppButton {
                     text: "Clear";
                     clicked => { SalesActions.clear-filters(); }
                 }
             }
 
-            HorizontalLayout {
+            FlexboxLayout {
                 spacing: 8px;
-                alignment: start;
 
                 for name[i] in ["Today", "7 Days", "All"] : FilterChip {
                     label: name;
@@ -132,7 +197,7 @@ export component SalesListPane inherits Rectangle {
         }
 
         // Column header
-        Rectangle {
+        if root.width >= 520px : Rectangle {
             height: 32px;
             background: Theme.surface-alt;
 
@@ -148,6 +213,11 @@ export component SalesListPane inherits Rectangle {
             }
         }
 
+        if root.width < 520px : Rectangle {
+            height: 1px;
+            background: Theme.border;
+        }
+
         // Rows or empty state
         if SalesState.sales.length > 0 : ListView {
             vertical-stretch: 1;
@@ -155,7 +225,12 @@ export component SalesListPane inherits Rectangle {
             for row[index] in SalesState.sales : SaleRowItem {
                 index: index;
                 data: row;
-                clicked => { SalesActions.select-sale(index); }
+                clicked => {
+                    SalesActions.select-sale(index);
+                    if (Layout.compact) {
+                        Nav.sales-detail = true;
+                    }
+                }
             }
         }
 
@@ -184,7 +259,7 @@ export component SalesListPane inherits Rectangle {
                 if SalesState.has-active-filters : HorizontalLayout {
                     alignment: center;
 
-                    Button {
+                    AppButton {
                         text: "Clear filters";
                         clicked => { SalesActions.clear-filters(); }
                     }
