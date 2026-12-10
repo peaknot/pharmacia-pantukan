@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+use crate::logic;
 use crate::model::{Category, CategoryKind, Drug, NewProduct, Product};
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -15,8 +16,8 @@ pub enum ProductError {
 }
 
 pub fn validate_new_product(mut product: NewProduct) -> Result<NewProduct, ProductError> {
-    product.name = trim_required(product.name, ProductError::BlankName)?;
-    product.size = trim_optional(product.size, ProductError::BlankSize)?;
+    product.name = logic::trim_required(product.name, ProductError::BlankName)?;
+    product.size = logic::trim_optional(product.size, ProductError::BlankSize)?;
     product.category = validate_category(product.category)?;
 
     Ok(product)
@@ -43,27 +44,11 @@ pub fn validate_product(product: Product) -> Result<Product, ProductError> {
     })
 }
 
-fn trim_required(raw: String, err: ProductError) -> Result<String, ProductError> {
-    let trimmed = raw.trim();
-
-    if trimmed.is_empty() {
-        Err(err)
-    } else if trimmed.len() == raw.len() {
-        Ok(raw)
-    } else {
-        Ok(trimmed.to_owned())
-    }
-}
-
-fn trim_optional(raw: Option<String>, err: ProductError) -> Result<Option<String>, ProductError> {
-    raw.map(|s| trim_required(s, err)).transpose()
-}
-
 fn validate_category(category: Category) -> Result<Category, ProductError> {
     match category {
         Category::Medicine(drug) => Ok(Category::Medicine(Drug {
-            brand_name: trim_optional(drug.brand_name, ProductError::BlankBrandName)?,
-            strength: trim_required(drug.strength, ProductError::BlankStrength)?,
+            brand_name: logic::trim_optional(drug.brand_name, ProductError::BlankBrandName)?,
+            strength: logic::trim_required(drug.strength, ProductError::BlankStrength)?,
         })),
         other => Ok(other),
     }

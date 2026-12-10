@@ -1,8 +1,6 @@
-use thiserror::Error;
-
+use crate::logic::{self, pricing};
 use crate::model::{LoadBrand, MarkupRate, Network, NetworkMarkup, NewPromo, PriceCents, Promo};
-
-use super::pricing;
+use thiserror::Error;
 
 // E-load markup is capped at 100.00% (10_000 bp), matching eload_markup CHECK.
 pub const MAX_MARKUP_BP: u32 = 10_000;
@@ -28,8 +26,8 @@ pub fn validate_markup(rate: MarkupRate) -> Result<MarkupRate, ELoadError> {
 }
 
 pub fn validate_new_promo(mut promo: NewPromo) -> Result<NewPromo, ELoadError> {
-    promo.code = trim_required(promo.code, ELoadError::BlankPromoCode)?;
-    promo.description = trim_optional(promo.description, ELoadError::BlankPromoDescription)?;
+    promo.code = logic::trim_required(promo.code, ELoadError::BlankPromoCode)?;
+    promo.description = logic::trim_optional(promo.description, ELoadError::BlankPromoDescription)?;
 
     if promo.load_amount == PriceCents::ZERO {
         return Err(ELoadError::ZeroLoadAmount);
@@ -63,22 +61,6 @@ pub fn markup_for_brand(markups: &[NetworkMarkup], brand: LoadBrand) -> MarkupRa
         .iter()
         .find(|m| m.network == target)
         .map_or(MarkupRate::ZERO, |m| m.markup)
-}
-
-fn trim_required(raw: String, err: ELoadError) -> Result<String, ELoadError> {
-    let trimmed = raw.trim();
-
-    if trimmed.is_empty() {
-        Err(err)
-    } else if trimmed.len() == raw.len() {
-        Ok(raw)
-    } else {
-        Ok(trimmed.to_owned())
-    }
-}
-
-fn trim_optional(raw: Option<String>, err: ELoadError) -> Result<Option<String>, ELoadError> {
-    raw.map(|s| trim_required(s, err)).transpose()
 }
 
 pub fn network_of(brand: LoadBrand) -> Network {
@@ -131,7 +113,10 @@ mod tests {
 
     #[test]
     fn brands_of_networks() {
-        assert_eq!(brands_of(Network::Smart), [LoadBrand::Smart, LoadBrand::Tnt]);
+        assert_eq!(
+            brands_of(Network::Smart),
+            [LoadBrand::Smart, LoadBrand::Tnt]
+        );
         assert_eq!(brands_of(Network::Globe), [LoadBrand::Globe, LoadBrand::Tm]);
     }
 
