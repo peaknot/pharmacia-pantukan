@@ -4,7 +4,6 @@ use std::fmt;
 use super::money::PriceCents;
 use super::product::ProductId;
 use super::sale::SaleId;
-use super::stock::BatchId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RefundId(pub i64);
@@ -42,11 +41,4 @@ pub struct Refund {
     pub created_at: DateTime<Utc>,
     pub reason: String,
     pub lines: Vec<RefundLine>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GoodsBatchRecord {
-    pub product_id: ProductId,
-    pub batch_id: BatchId,
-    pub qty: u32,
 }

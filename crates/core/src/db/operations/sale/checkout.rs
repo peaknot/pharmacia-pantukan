@@ -6,7 +6,7 @@ use crate::db::operations::sale::SaleOpError;
 use crate::db::operations::sale::read::load_sale;
 use crate::db::operations::sale::write::update_sale_status;
 use crate::logic;
-use crate::model::{GoodsBatchRecord, ProductId, ProductStatus, Sale, SaleId, StockBatch};
+use crate::model::{BatchAllocation, ProductId, ProductStatus, Sale, SaleId, StockBatch};
 
 pub fn complete_sale(
     conn: &mut Connection,
@@ -18,7 +18,7 @@ pub fn complete_sale(
     let sale = load_sale(&tx, sale_id)?.ok_or(SaleOpError::SaleNotFound(sale_id))?;
     let completed = logic::sale::complete(sale, now)?;
 
-    let mut deductions: Vec<GoodsBatchRecord> = Vec::new();
+    let mut deductions: Vec<BatchAllocation> = Vec::new();
     for line in &completed.goods {
         let status: ProductStatus = tx.query_row(
             "SELECT status FROM product WHERE id = ?1",
@@ -32,15 +32,12 @@ pub fn complete_sale(
 
         let batches = load_in_stock_batches(&tx, line.product_id)?;
 
-        deductions.extend(
-            logic::stock::allocate_fefo(line.product_id, &batches, line.qty, today)?
-                .into_iter()
-                .map(|d| GoodsBatchRecord {
-                    product_id: line.product_id,
-                    batch_id: d.batch_id,
-                    qty: d.qty,
-                }),
-        );
+        deductions.extend(logic::stock::allocate_fefo(
+            line.product_id,
+            &batches,
+            line.qty,
+            today,
+        )?);
     }
 
     if !deductions.is_empty() {

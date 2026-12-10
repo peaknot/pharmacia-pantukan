@@ -43,7 +43,8 @@ pub struct StockBatch {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BatchDeduction {
+pub struct BatchAllocation {
+    pub product_id: ProductId,
     pub batch_id: BatchId,
     pub qty: u32,
 }

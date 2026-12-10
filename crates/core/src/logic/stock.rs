@@ -2,7 +2,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use thiserror::Error;
 
 use crate::model::{
-    BatchDeduction, BatchDiscard, BatchId, NewStockBatch, PriceCents, ProductId, StockBatch,
+    BatchAllocation, BatchDiscard, BatchId, NewStockBatch, PriceCents, ProductId, StockBatch,
 };
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -147,7 +147,7 @@ pub fn allocate_fefo(
     batches: &[StockBatch],
     needed: u32,
     today: NaiveDate,
-) -> Result<Vec<BatchDeduction>, StockError> {
+) -> Result<Vec<BatchAllocation>, StockError> {
     if needed == 0 {
         return Err(StockError::InvalidQty);
     }
@@ -163,7 +163,8 @@ pub fn allocate_fefo(
 
         let take = u32::min(remaining, batch.qty_on_hand);
 
-        deductions.push(BatchDeduction {
+        deductions.push(BatchAllocation {
+            product_id,
             batch_id: batch.id,
             qty: take,
         });
@@ -221,7 +222,7 @@ mod tests {
     use chrono::{DateTime, TimeZone, Utc};
 
     use super::*;
-    use crate::model::{BatchId, NewStockBatch, PriceCents};
+    use crate::model::{BatchAllocation, BatchId, NewStockBatch, PriceCents};
 
     #[test]
     fn validate_new_batch_rejects_zero_and_accepts_positive_qty() {
@@ -356,14 +357,16 @@ mod tests {
 
         assert_eq!(
             allocate_fefo(ProductId(10), &b, 3, date(2026, 11, 24)),
-            Ok(vec![BatchDeduction {
+            Ok(vec![BatchAllocation {
+                product_id: ProductId(10),
                 batch_id: BatchId(1),
                 qty: 3,
             }])
         );
         assert_eq!(
             allocate_fefo(ProductId(10), &b, 5, date(2026, 11, 24)),
-            Ok(vec![BatchDeduction {
+            Ok(vec![BatchAllocation {
+                product_id: ProductId(10),
                 batch_id: BatchId(1),
                 qty: 5,
             }])
@@ -381,11 +384,13 @@ mod tests {
         assert_eq!(
             allocate_fefo(ProductId(10), &batches, 6, date(2026, 11, 24)),
             Ok(vec![
-                BatchDeduction {
+                BatchAllocation {
+                    product_id: ProductId(10),
                     batch_id: BatchId(2),
                     qty: 3,
                 },
-                BatchDeduction {
+                BatchAllocation {
+                    product_id: ProductId(10),
                     batch_id: BatchId(3),
                     qty: 3,
                 },
@@ -405,11 +410,13 @@ mod tests {
         assert_eq!(
             allocate_fefo(ProductId(10), &batches, 4, today),
             Ok(vec![
-                BatchDeduction {
+                BatchAllocation {
+                    product_id: ProductId(10),
                     batch_id: BatchId(2),
                     qty: 2,
                 },
-                BatchDeduction {
+                BatchAllocation {
+                    product_id: ProductId(10),
                     batch_id: BatchId(3),
                     qty: 2,
                 },
@@ -428,11 +435,13 @@ mod tests {
         assert_eq!(
             allocate_fefo(ProductId(10), &batches, 5, today),
             Ok(vec![
-                BatchDeduction {
+                BatchAllocation {
+                    product_id: ProductId(10),
                     batch_id: BatchId(2),
                     qty: 3,
                 },
-                BatchDeduction {
+                BatchAllocation {
+                    product_id: ProductId(10),
                     batch_id: BatchId(1),
                     qty: 2,
                 },
@@ -454,15 +463,18 @@ mod tests {
         assert_eq!(
             allocate_fefo(ProductId(10), &batches, 5, today),
             Ok(vec![
-                BatchDeduction {
+                BatchAllocation {
+                    product_id: ProductId(10),
                     batch_id: BatchId(1),
                     qty: 2,
                 },
-                BatchDeduction {
+                BatchAllocation {
+                    product_id: ProductId(10),
                     batch_id: BatchId(2),
                     qty: 2,
                 },
-                BatchDeduction {
+                BatchAllocation {
+                    product_id: ProductId(10),
                     batch_id: BatchId(3),
                     qty: 1,
                 },
@@ -481,7 +493,8 @@ mod tests {
 
         assert_eq!(
             allocate_fefo(ProductId(10), &batches, 4, today),
-            Ok(vec![BatchDeduction {
+            Ok(vec![BatchAllocation {
+                product_id: ProductId(10),
                 batch_id: BatchId(3),
                 qty: 4,
             }])

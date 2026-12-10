@@ -15,9 +15,9 @@ pub use product::{
     Category, CategoryKind, Drug, ExpiryFilter, NewProduct, Product, ProductFilter, ProductId,
     ProductSortBy, ProductStatus, ProductWithStock, SellableProduct, SortDir,
 };
-pub use refund::{GoodsBatchRecord, NewRefund, NewRefundLine, Refund, RefundId, RefundLine};
+pub use refund::{NewRefund, NewRefundLine, Refund, RefundId, RefundLine};
 pub use sale::{
     ELoadLine, ELoadLineId, GoodsLine, LoadKind, LoadOutcome, LoadStatus, NewELoadLine, Sale,
     SaleFilter, SaleId, SaleStatus, SaleStatusKind, SaleSummary,
 };
-pub use stock::{BatchDeduction, BatchDiscard, BatchId, NewStockBatch, StockBatch};
+pub use stock::{BatchAllocation, BatchDiscard, BatchId, NewStockBatch, StockBatch};

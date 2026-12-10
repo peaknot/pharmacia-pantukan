@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::{
     logic,
     model::{
-        BatchId, GoodsBatchRecord, NewRefund, NewRefundLine, PriceCents, ProductId, Refund,
+        BatchAllocation, BatchId, NewRefund, NewRefundLine, PriceCents, ProductId, Refund,
         RefundLine, Sale, SaleId, SaleStatus,
     },
 };
@@ -53,7 +53,7 @@ pub struct PlannedRefund {
     pub created_at: DateTime<Utc>,
     pub reason: String,
     pub lines: Vec<RefundLine>,
-    pub batch_restorations: Vec<GoodsBatchRecord>,
+    pub batch_restorations: Vec<BatchAllocation>,
     pub total: PriceCents,
 }
 
@@ -99,8 +99,8 @@ pub fn compute_refund_total(lines: &[RefundLine]) -> PriceCents {
 pub fn plan_refund(
     sale: &Sale,
     prior_refunds: &[Refund],
-    sold_batches: &[GoodsBatchRecord],
-    restored_batches: &[GoodsBatchRecord],
+    sold_batches: &[BatchAllocation],
+    restored_batches: &[BatchAllocation],
     draft: NewRefund,
     now: DateTime<Utc>,
 ) -> Result<PlannedRefund, RefundError> {
@@ -237,7 +237,7 @@ fn validate_reason(reason: String, draft_line: &[NewRefundLine]) -> Result<Strin
 }
 
 fn build_restored_by_slot(
-    restored_batches: &[GoodsBatchRecord],
+    restored_batches: &[BatchAllocation],
 ) -> Result<RestoredSlot, RefundError> {
     let mut restored_by_slot = RestoredSlot::default();
 
@@ -257,9 +257,9 @@ fn build_restored_by_slot(
 
 fn allocate_batch_restorations(
     draft_line: &NewRefundLine,
-    sold_batches: &[GoodsBatchRecord],
-    restored_batches: &[GoodsBatchRecord],
-) -> Result<Vec<GoodsBatchRecord>, RefundError> {
+    sold_batches: &[BatchAllocation],
+    restored_batches: &[BatchAllocation],
+) -> Result<Vec<BatchAllocation>, RefundError> {
     let mut to_restore = Vec::with_capacity(sold_batches.len());
     let mut needed = draft_line.qty;
 
@@ -278,7 +278,7 @@ fn allocate_batch_restorations(
         let avail = batch.qty - used;
         let take = u32::min(needed, avail);
         if take > 0 {
-            to_restore.push(GoodsBatchRecord {
+            to_restore.push(BatchAllocation {
                 product_id: batch.product_id,
                 batch_id: batch.batch_id,
                 qty: take,
@@ -315,7 +315,7 @@ impl RestoredSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{BatchId, GoodsLine, NewRefundLine, RefundId, SaleStatus};
+    use crate::model::{BatchAllocation, BatchId, GoodsLine, NewRefundLine, RefundId, SaleStatus};
     use chrono::TimeZone;
 
     fn ts(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> DateTime<Utc> {
@@ -352,7 +352,7 @@ mod tests {
     fn window_boundary_allows_exact_7_days_and_rejects_past_or_before_completion() {
         let completed_at = ts(2026, 12, 1, 10, 0, 0);
         let sale = completed_sale(completed_at);
-        let sold = vec![GoodsBatchRecord {
+        let sold = vec![BatchAllocation {
             product_id: ProductId(1),
             batch_id: BatchId(10),
             qty: 5,
@@ -429,7 +429,7 @@ mod tests {
      {
         let now = ts(2026, 12, 2, 10, 0, 0);
         let sale = completed_sale(now - TimeDelta::hours(1));
-        let sold = vec![GoodsBatchRecord {
+        let sold = vec![BatchAllocation {
             product_id: ProductId(1),
             batch_id: BatchId(10),
             qty: 5,
@@ -591,12 +591,12 @@ mod tests {
         let completed_at = ts(2026, 12, 1, 9, 0, 0);
         let sale = completed_sale(completed_at);
         let sold = vec![
-            GoodsBatchRecord {
+            BatchAllocation {
                 product_id: ProductId(1),
                 batch_id: BatchId(10),
                 qty: 3,
             },
-            GoodsBatchRecord {
+            BatchAllocation {
                 product_id: ProductId(1),
                 batch_id: BatchId(11),
                 qty: 2,
@@ -624,7 +624,7 @@ mod tests {
         assert_eq!(plan1.total, cents("10.00"));
         assert_eq!(
             plan1.batch_restorations,
-            vec![GoodsBatchRecord {
+            vec![BatchAllocation {
                 product_id: ProductId(1),
                 batch_id: BatchId(10),
                 qty: 2,
@@ -660,12 +660,12 @@ mod tests {
         assert_eq!(
             plan2.batch_restorations,
             vec![
-                GoodsBatchRecord {
+                BatchAllocation {
                     product_id: ProductId(1),
                     batch_id: BatchId(10),
                     qty: 1,
                 },
-                GoodsBatchRecord {
+                BatchAllocation {
                     product_id: ProductId(1),
                     batch_id: BatchId(11),
                     qty: 1,
@@ -714,7 +714,7 @@ mod tests {
         let sale = completed_sale(now - TimeDelta::hours(1));
 
         // Insufficient sold_batches to cover qty 2
-        let short_sold = vec![GoodsBatchRecord {
+        let short_sold = vec![BatchAllocation {
             product_id: ProductId(1),
             batch_id: BatchId(10),
             qty: 1,
@@ -744,7 +744,7 @@ mod tests {
                 &sale,
                 &[],
                 &short_sold,
-                &[GoodsBatchRecord {
+                &[BatchAllocation {
                     product_id: ProductId(1),
                     batch_id: BatchId(10),
                     qty: 2,
@@ -769,7 +769,7 @@ mod tests {
             qty: 2,
             unit_price: PriceCents::from_cents(u32::MAX),
         }];
-        let sold = vec![GoodsBatchRecord {
+        let sold = vec![BatchAllocation {
             product_id: ProductId(1),
             batch_id: BatchId(10),
             qty: 2,

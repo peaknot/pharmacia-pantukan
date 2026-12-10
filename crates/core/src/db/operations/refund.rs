@@ -8,7 +8,7 @@ use crate::db::DbError;
 use crate::db::operations::sale::read::load_sale;
 use crate::logic;
 use crate::logic::refund::RefundError;
-use crate::model::{GoodsBatchRecord, NewRefund, Refund, RefundId, RefundLine, SaleId};
+use crate::model::{BatchAllocation, NewRefund, Refund, RefundId, RefundLine, SaleId};
 
 struct RefundHeaders {
     id: RefundId,
@@ -168,7 +168,7 @@ fn load_refunds_for_sale(conn: &Connection, sale_id: SaleId) -> Result<Vec<Refun
 fn load_sold_batches(
     tx: &Transaction<'_>,
     sale_id: SaleId,
-) -> Result<Vec<GoodsBatchRecord>, rusqlite::Error> {
+) -> Result<Vec<BatchAllocation>, rusqlite::Error> {
     let mut stmt = tx.prepare(
         "SELECT glb.product_id, glb.batch_id, glb.qty
          FROM goods_line_batch glb
@@ -177,14 +177,14 @@ fn load_sold_batches(
          ORDER BY b.expiry_date IS NULL ASC, b.expiry_date ASC, b.received_at ASC, b.id ASC",
     )?;
 
-    stmt.query_map(params![sale_id], map_goods_record)?
+    stmt.query_map(params![sale_id], map_batch_allocation)?
         .collect()
 }
 
 fn load_restored_batches(
     tx: &Transaction<'_>,
     sale_id: SaleId,
-) -> Result<Vec<GoodsBatchRecord>, rusqlite::Error> {
+) -> Result<Vec<BatchAllocation>, rusqlite::Error> {
     let mut stmt = tx.prepare(
         "SELECT rlb.product_id, rlb.batch_id, rlb.qty
          FROM refund r
@@ -193,7 +193,7 @@ fn load_restored_batches(
          ORDER BY r.id ASC, rlb.batch_id ASC",
     )?;
 
-    stmt.query_map(params![sale_id], map_goods_record)?
+    stmt.query_map(params![sale_id], map_batch_allocation)?
         .collect()
 }
 
@@ -217,8 +217,8 @@ fn map_refund_line_map(row: &Row<'_>) -> rusqlite::Result<RefundLineMap> {
     })
 }
 
-fn map_goods_record(row: &Row<'_>) -> rusqlite::Result<GoodsBatchRecord> {
-    Ok(GoodsBatchRecord {
+fn map_batch_allocation(row: &Row<'_>) -> rusqlite::Result<BatchAllocation> {
+    Ok(BatchAllocation {
         product_id: row.get(0)?,
         batch_id: row.get(1)?,
         qty: row.get(2)?,
