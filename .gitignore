@@ -2,3 +2,5 @@
 *.db
 *.db-wal
 *.db-shm
+pharmacia.conf
+pharmacia.conf.tmp
