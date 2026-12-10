@@ -43,7 +43,7 @@ fn insert_product(
         params![name, kind, brand_name, strength, size, markup, price_override, status],
     )
     .unwrap();
-    ProductId(conn.last_insert_rowid())
+    ProductId::new(conn.last_insert_rowid())
 }
 
 fn insert_batch(
@@ -255,7 +255,7 @@ fn get_product_returns_medicine_non_medicine_and_none() {
         ProductStatus::Inactive
     );
 
-    assert_eq!(get_product(&conn, ProductId(9999), today).unwrap(), None);
+    assert_eq!(get_product(&conn, ProductId::new(9999), today).unwrap(), None);
 }
 
 #[test]

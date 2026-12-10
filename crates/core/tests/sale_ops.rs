@@ -54,7 +54,7 @@ fn seed_product(
         params![name, kind, brand_name, strength, markup, price_override, status],
     )
     .unwrap();
-    ProductId(conn.last_insert_rowid())
+    ProductId::new(conn.last_insert_rowid())
 }
 
 fn seed_promo(
@@ -70,7 +70,7 @@ fn seed_promo(
         params![brand, code, load_amount, status],
     )
     .unwrap();
-    PromoId(conn.last_insert_rowid())
+    PromoId::new(conn.last_insert_rowid())
 }
 
 fn insert_raw_sale(
@@ -84,13 +84,13 @@ fn insert_raw_sale(
         params![created_at, status, closed_at],
     )
     .unwrap();
-    SaleId(conn.last_insert_rowid())
+    SaleId::new(conn.last_insert_rowid())
 }
 
 #[test]
 fn get_sale_returns_none_and_full_sale_in_insertion_order() {
     let conn = open_in_memory().unwrap();
-    assert_eq!(get_sale(&conn, SaleId(999)).unwrap(), None);
+    assert_eq!(get_sale(&conn, SaleId::new(999)).unwrap(), None);
 
     let p1 = seed_product(
         &conn,
@@ -493,8 +493,8 @@ fn create_pause_resume_cancel_sale_lifecycle() {
         Err(SaleOpError::Sale(SaleError::Closed))
     ));
     assert!(matches!(
-        pause_sale(&mut conn, SaleId(9999)),
-        Err(SaleOpError::SaleNotFound(SaleId(9999)))
+        pause_sale(&mut conn, SaleId::new(9999)),
+        Err(SaleOpError::SaleNotFound(id)) if id == SaleId::new(9999)
     ));
 }
 
@@ -611,8 +611,8 @@ fn add_goods_rejects_missing_or_inactive_product_zero_qty_paused_and_closed() {
     let sale = create_sale(&mut conn, ts(2026, 11, 24, 9, 0, 0)).unwrap();
 
     assert!(matches!(
-        add_goods(&mut conn, sale.id, ProductId(9999), 1, today),
-        Err(SaleOpError::ProductNotFound(ProductId(9999)))
+        add_goods(&mut conn, sale.id, ProductId::new(9999), 1, today),
+        Err(SaleOpError::ProductNotFound(id)) if id == ProductId::new(9999)
     ));
     assert!(matches!(
         add_goods(&mut conn, sale.id, inactive, 1, today),
@@ -817,11 +817,11 @@ fn add_load_promo_snapshots_catalog_and_rejects_missing_inactive_or_brand_mismat
             sale.id,
             NewELoadLine {
                 brand: LoadBrand::Globe,
-                kind: LoadKind::Promo(PromoId(9999)),
+                kind: LoadKind::Promo(PromoId::new(9999)),
                 recipient: phone.clone(),
             },
         ),
-        Err(SaleOpError::PromoNotFound(PromoId(9999)))
+        Err(SaleOpError::PromoNotFound(id)) if id == PromoId::new(9999)
     ));
     assert!(matches!(
         add_load(
@@ -1085,7 +1085,7 @@ fn seed_batch(
         ],
     )
     .unwrap();
-    BatchId(conn.last_insert_rowid())
+    BatchId::new(conn.last_insert_rowid())
 }
 
 fn batch_qty(conn: &Connection, id: BatchId) -> u32 {
@@ -1293,8 +1293,8 @@ fn complete_sale_rejects_pending_loads_paused_new_empty_and_all_failed_loads() {
     let phone = PhoneNumber::parse("09171234567").unwrap();
 
     assert!(matches!(
-        complete_sale(&mut conn, SaleId(9999), t2, today),
-        Err(SaleOpError::SaleNotFound(SaleId(9999)))
+        complete_sale(&mut conn, SaleId::new(9999), t2, today),
+        Err(SaleOpError::SaleNotFound(id)) if id == SaleId::new(9999)
     ));
 
     // New sale
@@ -1666,7 +1666,7 @@ fn get_sale_works_inside_transaction_and_reads_consistent_wal_snapshot() {
             if raw_id == 0 {
                 continue;
             }
-            if let Some(s) = get_sale(&reader, SaleId(raw_id)).unwrap() {
+            if let Some(s) = get_sale(&reader, SaleId::new(raw_id)).unwrap() {
                 assert!(
                     !(s.status == SaleStatus::New && !s.goods.is_empty()),
                     "torn read observed: New sale {} had {} goods",
@@ -1683,7 +1683,7 @@ fn get_sale_works_inside_transaction_and_reads_consistent_wal_snapshot() {
             ts(2026, 11, 24, 9, 0, 0) + chrono::Duration::seconds(i),
         )
         .unwrap();
-        active_sale_id.store(s.id.0, Ordering::Release);
+        active_sale_id.store(s.id.get(), Ordering::Release);
         thread::yield_now();
         add_goods(&mut writer, s.id, pid, 1, today).unwrap();
     }
@@ -1895,7 +1895,7 @@ fn list_sales_query_matches_hash_id_bare_digits_product_tokens_and_escapes_wildc
         params![ts(2026, 12, 1, 9, 8, 0)],
     )
     .unwrap();
-    let s_500 = SaleId(500);
+    let s_500 = SaleId::new(500);
     add_goods(&mut conn, s_500, p_water, 1, today).unwrap();
     complete_sale(&mut conn, s_500, ts(2026, 12, 1, 9, 9, 0), today).unwrap();
 
@@ -1915,7 +1915,7 @@ fn list_sales_query_matches_hash_id_bare_digits_product_tokens_and_escapes_wildc
     };
 
     // #<id> matches exact sale only
-    assert_eq!(ids_for(Some(&format!("#{}", s_biogesic.id.0))), vec![s_biogesic.id]);
+    assert_eq!(ids_for(Some(&format!("#{}", s_biogesic.id))), vec![s_biogesic.id]);
     assert_eq!(ids_for(Some("#500")), vec![s_500]);
 
     // Invalid #<...> queries return empty cleanly

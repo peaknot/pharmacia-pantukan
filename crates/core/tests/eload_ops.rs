@@ -22,7 +22,7 @@ fn pct(s: &str) -> MarkupRate {
 #[test]
 fn create_get_and_update_promo_round_trips_and_trims() {
     let mut conn = open_in_memory().unwrap();
-    assert_eq!(get_promo(&conn, PromoId(999)).unwrap(), None);
+    assert_eq!(get_promo(&conn, PromoId::new(999)).unwrap(), None);
 
     let created = create_promo(
         &mut conn,
@@ -240,12 +240,12 @@ fn promo_ops_reject_duplicate_brand_code_missing_id_and_invalid_fields() {
     let missing = update_promo(
         &mut conn,
         Promo {
-            id: PromoId(9999),
+            id: PromoId::new(9999),
             ..first
         },
     )
     .unwrap_err();
-    assert!(matches!(missing, ELoadOpError::PromoNotFound(PromoId(9999))));
+    assert!(matches!(missing, ELoadOpError::PromoNotFound(id) if id == PromoId::new(9999)));
 
     // Validation errors surface before DB writes.
     let zero_amount = create_promo(

@@ -213,7 +213,7 @@ pub(crate) fn fefo_key(batch: &StockBatch) -> (bool, Option<NaiveDate>, DateTime
         batch.expiry.is_none(),
         batch.expiry,
         batch.received_at,
-        batch.id.0,
+        batch.id.get(),
     )
 }
 
@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn validate_new_batch_rejects_zero_and_accepts_positive_qty() {
         let zero = NewStockBatch {
-            product_id: ProductId(10),
+            product_id: ProductId::new(10),
             qty_received: 0,
             total_cost: PriceCents::from_cents(100),
             expiry: Some(date(2026, 12, 1)),
@@ -237,7 +237,7 @@ mod tests {
 
         for expiry in [Some(date(2026, 12, 1)), Some(date(2026, 1, 1)), None] {
             let valid = NewStockBatch {
-                product_id: ProductId(10),
+                product_id: ProductId::new(10),
                 qty_received: 5,
                 total_cost: PriceCents::from_cents(1250),
                 expiry,
@@ -250,7 +250,7 @@ mod tests {
         }
 
         let uneven = NewStockBatch {
-            product_id: ProductId(10),
+            product_id: ProductId::new(10),
             qty_received: 3,
             total_cost: PriceCents::from_cents(1000),
             expiry: None,
@@ -275,10 +275,10 @@ mod tests {
             batch(7, 10, 2, Some(today), ts(8)),
         ];
 
-        let expected = allocate_fefo(ProductId(10), &batches, 1, today).unwrap()[0].batch_id;
-        assert_eq!(expected, BatchId(6));
+        let expected = allocate_fefo(ProductId::new(10), &batches, 1, today).unwrap()[0].batch_id;
+        assert_eq!(expected, BatchId::new(6));
         assert_eq!(
-            next_fefo_batch_id(&batches, ProductId(10), today),
+            next_fefo_batch_id(&batches, ProductId::new(10), today),
             Some(expected)
         );
     }
@@ -289,8 +289,8 @@ mod tests {
 
         let undated_only = vec![batch(1, 10, 4, None, ts(9)), batch(2, 10, 2, None, ts(8))];
         assert_eq!(
-            next_fefo_batch_id(&undated_only, ProductId(10), today),
-            Some(BatchId(2))
+            next_fefo_batch_id(&undated_only, ProductId::new(10), today),
+            Some(BatchId::new(2))
         );
 
         let dated_and_undated = vec![
@@ -298,18 +298,18 @@ mod tests {
             batch(3, 10, 1, Some(date(2027, 1, 1)), ts(10)),
         ];
         assert_eq!(
-            next_fefo_batch_id(&dated_and_undated, ProductId(10), today),
-            Some(BatchId(3))
+            next_fefo_batch_id(&dated_and_undated, ProductId::new(10), today),
+            Some(BatchId::new(3))
         );
 
-        assert_eq!(next_fefo_batch_id(&[], ProductId(10), today), None);
+        assert_eq!(next_fefo_batch_id(&[], ProductId::new(10), today), None);
 
         let unavailable = vec![
             batch(1, 10, 0, Some(date(2027, 1, 1)), ts(8)),
             batch(2, 10, 5, Some(date(2026, 11, 23)), ts(9)),
             batch(3, 99, 5, Some(date(2027, 1, 1)), ts(9)),
         ];
-        assert_eq!(next_fefo_batch_id(&unavailable, ProductId(10), today), None);
+        assert_eq!(next_fefo_batch_id(&unavailable, ProductId::new(10), today), None);
     }
 
     fn date(y: i32, m: u32, d: u32) -> NaiveDate {
@@ -330,8 +330,8 @@ mod tests {
         let qty_received = qty_on_hand.max(1);
         let unit_cost = PriceCents::from_cents(100);
         StockBatch {
-            id: BatchId(id),
-            product_id: ProductId(product_id),
+            id: BatchId::new(id),
+            product_id: ProductId::new(product_id),
             qty_received,
             qty_on_hand,
             total_cost: unit_cost * qty_received,
@@ -346,7 +346,7 @@ mod tests {
     fn rejects_zero_needed() {
         let b = vec![batch(1, 10, 5, Some(date(2026, 12, 1)), ts(8))];
         assert_eq!(
-            allocate_fefo(ProductId(10), &b, 0, date(2026, 11, 24)),
+            allocate_fefo(ProductId::new(10), &b, 0, date(2026, 11, 24)),
             Err(StockError::InvalidQty)
         );
     }
@@ -356,18 +356,18 @@ mod tests {
         let b = vec![batch(1, 10, 5, Some(date(2026, 12, 1)), ts(8))];
 
         assert_eq!(
-            allocate_fefo(ProductId(10), &b, 3, date(2026, 11, 24)),
+            allocate_fefo(ProductId::new(10), &b, 3, date(2026, 11, 24)),
             Ok(vec![BatchAllocation {
-                product_id: ProductId(10),
-                batch_id: BatchId(1),
+                product_id: ProductId::new(10),
+                batch_id: BatchId::new(1),
                 qty: 3,
             }])
         );
         assert_eq!(
-            allocate_fefo(ProductId(10), &b, 5, date(2026, 11, 24)),
+            allocate_fefo(ProductId::new(10), &b, 5, date(2026, 11, 24)),
             Ok(vec![BatchAllocation {
-                product_id: ProductId(10),
-                batch_id: BatchId(1),
+                product_id: ProductId::new(10),
+                batch_id: BatchId::new(1),
                 qty: 5,
             }])
         );
@@ -382,16 +382,16 @@ mod tests {
         ];
 
         assert_eq!(
-            allocate_fefo(ProductId(10), &batches, 6, date(2026, 11, 24)),
+            allocate_fefo(ProductId::new(10), &batches, 6, date(2026, 11, 24)),
             Ok(vec![
                 BatchAllocation {
-                    product_id: ProductId(10),
-                    batch_id: BatchId(2),
+                    product_id: ProductId::new(10),
+                    batch_id: BatchId::new(2),
                     qty: 3,
                 },
                 BatchAllocation {
-                    product_id: ProductId(10),
-                    batch_id: BatchId(3),
+                    product_id: ProductId::new(10),
+                    batch_id: BatchId::new(3),
                     qty: 3,
                 },
             ])
@@ -408,16 +408,16 @@ mod tests {
         ];
 
         assert_eq!(
-            allocate_fefo(ProductId(10), &batches, 4, today),
+            allocate_fefo(ProductId::new(10), &batches, 4, today),
             Ok(vec![
                 BatchAllocation {
-                    product_id: ProductId(10),
-                    batch_id: BatchId(2),
+                    product_id: ProductId::new(10),
+                    batch_id: BatchId::new(2),
                     qty: 2,
                 },
                 BatchAllocation {
-                    product_id: ProductId(10),
-                    batch_id: BatchId(3),
+                    product_id: ProductId::new(10),
+                    batch_id: BatchId::new(3),
                     qty: 2,
                 },
             ])
@@ -433,16 +433,16 @@ mod tests {
         ];
 
         assert_eq!(
-            allocate_fefo(ProductId(10), &batches, 5, today),
+            allocate_fefo(ProductId::new(10), &batches, 5, today),
             Ok(vec![
                 BatchAllocation {
-                    product_id: ProductId(10),
-                    batch_id: BatchId(2),
+                    product_id: ProductId::new(10),
+                    batch_id: BatchId::new(2),
                     qty: 3,
                 },
                 BatchAllocation {
-                    product_id: ProductId(10),
-                    batch_id: BatchId(1),
+                    product_id: ProductId::new(10),
+                    batch_id: BatchId::new(1),
                     qty: 2,
                 },
             ])
@@ -461,21 +461,21 @@ mod tests {
         ];
 
         assert_eq!(
-            allocate_fefo(ProductId(10), &batches, 5, today),
+            allocate_fefo(ProductId::new(10), &batches, 5, today),
             Ok(vec![
                 BatchAllocation {
-                    product_id: ProductId(10),
-                    batch_id: BatchId(1),
+                    product_id: ProductId::new(10),
+                    batch_id: BatchId::new(1),
                     qty: 2,
                 },
                 BatchAllocation {
-                    product_id: ProductId(10),
-                    batch_id: BatchId(2),
+                    product_id: ProductId::new(10),
+                    batch_id: BatchId::new(2),
                     qty: 2,
                 },
                 BatchAllocation {
-                    product_id: ProductId(10),
-                    batch_id: BatchId(3),
+                    product_id: ProductId::new(10),
+                    batch_id: BatchId::new(3),
                     qty: 1,
                 },
             ])
@@ -492,10 +492,10 @@ mod tests {
         ];
 
         assert_eq!(
-            allocate_fefo(ProductId(10), &batches, 4, today),
+            allocate_fefo(ProductId::new(10), &batches, 4, today),
             Ok(vec![BatchAllocation {
-                product_id: ProductId(10),
-                batch_id: BatchId(3),
+                product_id: ProductId::new(10),
+                batch_id: BatchId::new(3),
                 qty: 4,
             }])
         );
@@ -511,9 +511,9 @@ mod tests {
         ];
 
         assert_eq!(
-            allocate_fefo(ProductId(10), &batches, 5, today),
+            allocate_fefo(ProductId::new(10), &batches, 5, today),
             Err(StockError::InsufficientStock {
-                product_id: ProductId(10),
+                product_id: ProductId::new(10),
                 requested: 5,
                 available: 3,
             })
@@ -540,7 +540,7 @@ mod tests {
     #[test]
     fn derive_unit_cost_picks_highest_eligible_falls_back_to_latest_and_ignores_other_products() {
         let today = date(2026, 11, 24);
-        let pid = ProductId(10);
+        let pid = ProductId::new(10);
 
         // Empty slice and other-product-only slice -> None.
         assert_eq!(derive_unit_cost(&[], pid, today), None);
@@ -612,7 +612,7 @@ mod tests {
     #[test]
     fn sellable_expired_and_next_sellable_expiry_partition_batches_correctly() {
         let today = date(2026, 11, 24);
-        let pid = ProductId(10);
+        let pid = ProductId::new(10);
 
         assert_eq!(sellable_qty(&[], pid, today), 0);
         assert_eq!(expired_qty(&[], pid, today), 0);
@@ -641,7 +641,7 @@ mod tests {
     #[test]
     fn effective_next_expiry_prefers_valid_stock_and_falls_back_to_expired() {
         let today = date(2026, 11, 24);
-        let pid = ProductId(10);
+        let pid = ProductId::new(10);
 
         // Out of stock / depleted-only -> None
         assert_eq!(effective_next_expiry(&[], pid, today), None);
@@ -698,7 +698,7 @@ mod tests {
         assert_eq!(
             discard_expired_batch(discarded, now, today),
             Err(StockError::BatchEmpty {
-                batch_id: BatchId(1)
+                batch_id: BatchId::new(1)
             })
         );
 
@@ -707,7 +707,7 @@ mod tests {
         assert_eq!(
             discard_expired_batch(depleted, now, today),
             Err(StockError::BatchEmpty {
-                batch_id: BatchId(2)
+                batch_id: BatchId::new(2)
             })
         );
 
@@ -716,7 +716,7 @@ mod tests {
         assert_eq!(
             discard_expired_batch(expiring_today, now, today),
             Err(StockError::BatchNotExpired {
-                batch_id: BatchId(3)
+                batch_id: BatchId::new(3)
             })
         );
 
@@ -725,7 +725,7 @@ mod tests {
         assert_eq!(
             discard_expired_batch(future, now, today),
             Err(StockError::BatchNotExpired {
-                batch_id: BatchId(4)
+                batch_id: BatchId::new(4)
             })
         );
 
@@ -734,7 +734,7 @@ mod tests {
         assert_eq!(
             discard_expired_batch(undated, now, today),
             Err(StockError::BatchNotExpired {
-                batch_id: BatchId(5)
+                batch_id: BatchId::new(5)
             })
         );
     }

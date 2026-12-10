@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn validate_product_preserves_id_status_and_rejects_blanks() {
         let product = Product {
-            id: ProductId(42),
+            id: ProductId::new(42),
             name: " Cotton Bandage ".into(),
             size: None,
             markup: MarkupRate::try_from("50").unwrap(),
@@ -166,7 +166,7 @@ mod tests {
         };
 
         let got = validate_product(product.clone()).unwrap();
-        assert_eq!(got.id, ProductId(42));
+        assert_eq!(got.id, ProductId::new(42));
         assert_eq!(got.status, ProductStatus::Inactive);
         assert_eq!(got.name, "Cotton Bandage");
         assert_eq!(got.markup, MarkupRate::try_from("50").unwrap());

@@ -21,7 +21,7 @@ pub fn create_sale(conn: &mut Connection, now: DateTime<Utc>) -> Result<Sale, Db
         params![now, status, closed_at],
     )?;
 
-    let id = SaleId(tx.last_insert_rowid());
+    let id = SaleId::new(tx.last_insert_rowid());
     tx.commit()?;
 
     Ok(Sale {

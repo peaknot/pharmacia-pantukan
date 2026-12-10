@@ -251,7 +251,7 @@ mod tests {
         use crate::model::{ProductStatus, PromoId};
 
         let promo = Promo {
-            id: PromoId(7),
+            id: PromoId::new(7),
             brand: LoadBrand::Smart,
             code: " GIGA50 ".into(),
             description: Some(" 2GB + unli texts ".into()),
@@ -260,7 +260,7 @@ mod tests {
         };
 
         let valid = validate_promo(promo.clone()).unwrap();
-        assert_eq!(valid.id, PromoId(7));
+        assert_eq!(valid.id, PromoId::new(7));
         assert_eq!(valid.code, "GIGA50");
         assert_eq!(valid.description.as_deref(), Some("2GB + unli texts"));
         assert_eq!(valid.status, ProductStatus::Inactive);

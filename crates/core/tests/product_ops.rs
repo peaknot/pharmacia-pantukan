@@ -437,7 +437,7 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
         assert!(matches!(blank_strength, ProductOpError::Product(ProductError::BlankStrength)));
     }
 
-    let missing_id = ProductId(9999);
+    let missing_id = ProductId::new(9999);
     let missing_update = update_product(
         &mut conn,
         Product {
@@ -641,8 +641,8 @@ fn discard_expired_batch_zeroes_stock_preserves_history_and_validates_errors() {
 
     // Missing batch -> BatchNotFound
     assert!(matches!(
-        discard_expired_batch(&mut conn, BatchId(9999), discard_at, discard_day).unwrap_err(),
-        ProductOpError::BatchNotFound(id) if id == BatchId(9999)
+        discard_expired_batch(&mut conn, BatchId::new(9999), discard_at, discard_day).unwrap_err(),
+        ProductOpError::BatchNotFound(id) if id == BatchId::new(9999)
     ));
 
     // Expiring today, future, and undated batches -> BatchNotExpired without mutating DB

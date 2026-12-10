@@ -28,7 +28,7 @@ pub enum RefundOpError {
     Db(#[from] DbError),
     #[error(transparent)]
     Refund(#[from] RefundError),
-    #[error("sale {} not found", .0.0)]
+    #[error("sale {0} not found")]
     SaleNotFound(SaleId),
 }
 
@@ -64,7 +64,7 @@ pub fn create_refund(
         params![planned.sale_id, planned.created_at, &planned.reason],
     )?;
 
-    let refund_id = RefundId(tx.last_insert_rowid());
+    let refund_id = RefundId::new(tx.last_insert_rowid());
 
     {
         let mut line_stmt = tx.prepare(

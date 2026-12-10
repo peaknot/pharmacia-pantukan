@@ -14,7 +14,7 @@ pub const MAX_REFUND_WINDOW: TimeDelta = TimeDelta::days(7);
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum RefundError {
-    #[error("refund sale id {} does not match loaded sale {}", .got.0, .expected.0)]
+    #[error("refund sale id {got} does not match loaded sale {expected}")]
     SaleMismatch { expected: SaleId, got: SaleId },
     #[error("only completed sales can be refunded")]
     SaleNotCompleted,
@@ -28,20 +28,19 @@ pub enum RefundError {
     EmptyRefund,
     #[error("quantity must be greater than zero")]
     InvalidQty,
-    #[error("duplicate product {} in refund", .0.0)]
+    #[error("duplicate product {0} in refund")]
     DuplicateProduct(ProductId),
-    #[error("product {} not found in sale", .0.0)]
+    #[error("product {0} not found in sale")]
     GoodsNotFound(ProductId),
     #[error(
-        "refund quantity {requested} exceeds remaining refundable quantity {remaining} for product {}",
-        .product_id.0
+        "refund quantity {requested} exceeds remaining refundable quantity {remaining} for product {product_id}"
     )]
     ExceedsRemainingQty {
         product_id: ProductId,
         remaining: u32,
         requested: u32,
     },
-    #[error("batch deductions cannot cover refund for product {}", .0.0)]
+    #[error("batch deductions cannot cover refund for product {0}")]
     BatchAccountingMismatch(ProductId),
     #[error("refund total exceeds maximum supported amount")]
     TotalOverflow,
@@ -329,17 +328,17 @@ mod tests {
 
     fn completed_sale(completed_at: DateTime<Utc>) -> Sale {
         Sale {
-            id: SaleId(1),
+            id: SaleId::new(1),
             created_at: completed_at - TimeDelta::minutes(5),
             status: SaleStatus::Completed { completed_at },
             goods: vec![
                 GoodsLine {
-                    product_id: ProductId(1),
+                    product_id: ProductId::new(1),
                     qty: 5,
                     unit_price: cents("5.00"),
                 },
                 GoodsLine {
-                    product_id: ProductId(2),
+                    product_id: ProductId::new(2),
                     qty: 2,
                     unit_price: cents("12.50"),
                 },
@@ -353,8 +352,8 @@ mod tests {
         let completed_at = ts(2026, 12, 1, 10, 0, 0);
         let sale = completed_sale(completed_at);
         let sold = vec![BatchAllocation {
-            product_id: ProductId(1),
-            batch_id: BatchId(10),
+            product_id: ProductId::new(1),
+            batch_id: BatchId::new(10),
             qty: 5,
         }];
 
@@ -378,10 +377,10 @@ mod tests {
             &sold,
             &[],
             NewRefund {
-                sale_id: SaleId(1),
+                sale_id: SaleId::new(1),
                 reason: "Wrong item".into(),
                 lines: vec![NewRefundLine {
-                    product_id: ProductId(1),
+                    product_id: ProductId::new(1),
                     qty: 1,
                 }],
             },
@@ -395,10 +394,10 @@ mod tests {
             &sold,
             &[],
             NewRefund {
-                sale_id: SaleId(1),
+                sale_id: SaleId::new(1),
                 reason: "Wrong item".into(),
                 lines: vec![NewRefundLine {
-                    product_id: ProductId(1),
+                    product_id: ProductId::new(1),
                     qty: 1,
                 }],
             },
@@ -412,10 +411,10 @@ mod tests {
             &sold,
             &[],
             NewRefund {
-                sale_id: SaleId(1),
+                sale_id: SaleId::new(1),
                 reason: "Wrong item".into(),
                 lines: vec![NewRefundLine {
-                    product_id: ProductId(1),
+                    product_id: ProductId::new(1),
                     qty: 1,
                 }],
             },
@@ -430,8 +429,8 @@ mod tests {
         let now = ts(2026, 12, 2, 10, 0, 0);
         let sale = completed_sale(now - TimeDelta::hours(1));
         let sold = vec![BatchAllocation {
-            product_id: ProductId(1),
-            batch_id: BatchId(10),
+            product_id: ProductId::new(1),
+            batch_id: BatchId::new(10),
             qty: 5,
         }];
 
@@ -442,18 +441,18 @@ mod tests {
                 &sold,
                 &[],
                 NewRefund {
-                    sale_id: SaleId(99),
+                    sale_id: SaleId::new(99),
                     reason: "reason".into(),
                     lines: vec![NewRefundLine {
-                        product_id: ProductId(1),
+                        product_id: ProductId::new(1),
                         qty: 1,
                     }],
                 },
                 now,
             ),
             Err(RefundError::SaleMismatch {
-                expected: SaleId(1),
-                got: SaleId(99),
+                expected: SaleId::new(1),
+                got: SaleId::new(99),
             })
         );
 
@@ -472,10 +471,10 @@ mod tests {
                     &sold,
                     &[],
                     NewRefund {
-                        sale_id: SaleId(1),
+                        sale_id: SaleId::new(1),
                         reason: "reason".into(),
                         lines: vec![NewRefundLine {
-                            product_id: ProductId(1),
+                            product_id: ProductId::new(1),
                             qty: 1,
                         }],
                     },
@@ -493,10 +492,10 @@ mod tests {
                     &sold,
                     &[],
                     NewRefund {
-                        sale_id: SaleId(1),
+                        sale_id: SaleId::new(1),
                         reason: blank.into(),
                         lines: vec![NewRefundLine {
-                            product_id: ProductId(1),
+                            product_id: ProductId::new(1),
                             qty: 1,
                         }],
                     },
@@ -513,7 +512,7 @@ mod tests {
                 &sold,
                 &[],
                 NewRefund {
-                    sale_id: SaleId(1),
+                    sale_id: SaleId::new(1),
                     reason: "reason".into(),
                     lines: Vec::new(),
                 },
@@ -529,10 +528,10 @@ mod tests {
                 &sold,
                 &[],
                 NewRefund {
-                    sale_id: SaleId(1),
+                    sale_id: SaleId::new(1),
                     reason: "reason".into(),
                     lines: vec![NewRefundLine {
-                        product_id: ProductId(1),
+                        product_id: ProductId::new(1),
                         qty: 0,
                     }],
                 },
@@ -548,22 +547,22 @@ mod tests {
                 &sold,
                 &[],
                 NewRefund {
-                    sale_id: SaleId(1),
+                    sale_id: SaleId::new(1),
                     reason: "reason".into(),
                     lines: vec![
                         NewRefundLine {
-                            product_id: ProductId(1),
+                            product_id: ProductId::new(1),
                             qty: 1,
                         },
                         NewRefundLine {
-                            product_id: ProductId(1),
+                            product_id: ProductId::new(1),
                             qty: 1,
                         },
                     ],
                 },
                 now,
             ),
-            Err(RefundError::DuplicateProduct(ProductId(1)))
+            Err(RefundError::DuplicateProduct(ProductId::new(1)))
         );
 
         assert_eq!(
@@ -573,16 +572,16 @@ mod tests {
                 &sold,
                 &[],
                 NewRefund {
-                    sale_id: SaleId(1),
+                    sale_id: SaleId::new(1),
                     reason: "reason".into(),
                     lines: vec![NewRefundLine {
-                        product_id: ProductId(999),
+                        product_id: ProductId::new(999),
                         qty: 1,
                     }],
                 },
                 now,
             ),
-            Err(RefundError::GoodsNotFound(ProductId(999)))
+            Err(RefundError::GoodsNotFound(ProductId::new(999)))
         );
     }
 
@@ -592,13 +591,13 @@ mod tests {
         let sale = completed_sale(completed_at);
         let sold = vec![
             BatchAllocation {
-                product_id: ProductId(1),
-                batch_id: BatchId(10),
+                product_id: ProductId::new(1),
+                batch_id: BatchId::new(10),
                 qty: 3,
             },
             BatchAllocation {
-                product_id: ProductId(1),
-                batch_id: BatchId(11),
+                product_id: ProductId::new(1),
+                batch_id: BatchId::new(11),
                 qty: 2,
             },
         ];
@@ -609,10 +608,10 @@ mod tests {
             &sold,
             &[],
             NewRefund {
-                sale_id: SaleId(1),
+                sale_id: SaleId::new(1),
                 reason: "  Wrong strength  ".into(),
                 lines: vec![NewRefundLine {
-                    product_id: ProductId(1),
+                    product_id: ProductId::new(1),
                     qty: 2,
                 }],
             },
@@ -625,15 +624,15 @@ mod tests {
         assert_eq!(
             plan1.batch_restorations,
             vec![BatchAllocation {
-                product_id: ProductId(1),
-                batch_id: BatchId(10),
+                product_id: ProductId::new(1),
+                batch_id: BatchId::new(10),
                 qty: 2,
             }]
         );
 
         let r1 = Refund {
-            id: RefundId(1),
-            sale_id: SaleId(1),
+            id: RefundId::new(1),
+            sale_id: SaleId::new(1),
             created_at: plan1.created_at,
             reason: plan1.reason.clone(),
             lines: plan1.lines.clone(),
@@ -645,10 +644,10 @@ mod tests {
             &sold,
             &plan1.batch_restorations,
             NewRefund {
-                sale_id: SaleId(1),
+                sale_id: SaleId::new(1),
                 reason: "Extra strip".into(),
                 lines: vec![NewRefundLine {
-                    product_id: ProductId(1),
+                    product_id: ProductId::new(1),
                     qty: 2,
                 }],
             },
@@ -661,21 +660,21 @@ mod tests {
             plan2.batch_restorations,
             vec![
                 BatchAllocation {
-                    product_id: ProductId(1),
-                    batch_id: BatchId(10),
+                    product_id: ProductId::new(1),
+                    batch_id: BatchId::new(10),
                     qty: 1,
                 },
                 BatchAllocation {
-                    product_id: ProductId(1),
-                    batch_id: BatchId(11),
+                    product_id: ProductId::new(1),
+                    batch_id: BatchId::new(11),
                     qty: 1,
                 },
             ]
         );
 
         let r2 = Refund {
-            id: RefundId(2),
-            sale_id: SaleId(1),
+            id: RefundId::new(2),
+            sale_id: SaleId::new(1),
             created_at: plan2.created_at,
             reason: plan2.reason.clone(),
             lines: plan2.lines.clone(),
@@ -689,10 +688,10 @@ mod tests {
             &sold,
             &restored_all,
             NewRefund {
-                sale_id: SaleId(1),
+                sale_id: SaleId::new(1),
                 reason: "Too many".into(),
                 lines: vec![NewRefundLine {
-                    product_id: ProductId(1),
+                    product_id: ProductId::new(1),
                     qty: 2,
                 }],
             },
@@ -701,7 +700,7 @@ mod tests {
         assert_eq!(
             err,
             Err(RefundError::ExceedsRemainingQty {
-                product_id: ProductId(1),
+                product_id: ProductId::new(1),
                 remaining: 1,
                 requested: 2,
             })
@@ -715,8 +714,8 @@ mod tests {
 
         // Insufficient sold_batches to cover qty 2
         let short_sold = vec![BatchAllocation {
-            product_id: ProductId(1),
-            batch_id: BatchId(10),
+            product_id: ProductId::new(1),
+            batch_id: BatchId::new(10),
             qty: 1,
         }];
         assert_eq!(
@@ -726,16 +725,16 @@ mod tests {
                 &short_sold,
                 &[],
                 NewRefund {
-                    sale_id: SaleId(1),
+                    sale_id: SaleId::new(1),
                     reason: "reason".into(),
                     lines: vec![NewRefundLine {
-                        product_id: ProductId(1),
+                        product_id: ProductId::new(1),
                         qty: 2,
                     }],
                 },
                 now,
             ),
-            Err(RefundError::BatchAccountingMismatch(ProductId(1)))
+            Err(RefundError::BatchAccountingMismatch(ProductId::new(1)))
         );
 
         // Over-restored batch slot
@@ -745,33 +744,33 @@ mod tests {
                 &[],
                 &short_sold,
                 &[BatchAllocation {
-                    product_id: ProductId(1),
-                    batch_id: BatchId(10),
+                    product_id: ProductId::new(1),
+                    batch_id: BatchId::new(10),
                     qty: 2,
                 }],
                 NewRefund {
-                    sale_id: SaleId(1),
+                    sale_id: SaleId::new(1),
                     reason: "reason".into(),
                     lines: vec![NewRefundLine {
-                        product_id: ProductId(1),
+                        product_id: ProductId::new(1),
                         qty: 1,
                     }],
                 },
                 now,
             ),
-            Err(RefundError::BatchAccountingMismatch(ProductId(1)))
+            Err(RefundError::BatchAccountingMismatch(ProductId::new(1)))
         );
 
         // Total overflow
         let mut pricey_sale = sale;
         pricey_sale.goods = vec![GoodsLine {
-            product_id: ProductId(1),
+            product_id: ProductId::new(1),
             qty: 2,
             unit_price: PriceCents::from_cents(u32::MAX),
         }];
         let sold = vec![BatchAllocation {
-            product_id: ProductId(1),
-            batch_id: BatchId(10),
+            product_id: ProductId::new(1),
+            batch_id: BatchId::new(10),
             qty: 2,
         }];
         assert_eq!(
@@ -781,10 +780,10 @@ mod tests {
                 &sold,
                 &[],
                 NewRefund {
-                    sale_id: SaleId(1),
+                    sale_id: SaleId::new(1),
                     reason: "reason".into(),
                     lines: vec![NewRefundLine {
-                        product_id: ProductId(1),
+                        product_id: ProductId::new(1),
                         qty: 2,
                     }],
                 },

@@ -11,13 +11,13 @@ macro_rules! impl_id_to_sql {
     ($ty:ty) => {
         impl ToSql for $ty {
             fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-                Ok(ToSqlOutput::from(self.0))
+                Ok(ToSqlOutput::from(self.get()))
             }
         }
 
         impl FromSql for $ty {
             fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-                i64::column_result(value).map(Self)
+                i64::column_result(value).map(Self::new)
             }
         }
     };

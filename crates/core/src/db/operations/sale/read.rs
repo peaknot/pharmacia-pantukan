@@ -142,7 +142,7 @@ fn map_sale_header(row: &Row<'_>) -> rusqlite::Result<(SaleId, DateTime<Utc>, Sa
 
     let status = sql_types::sale_status_from_sql(&raw_status, closed_at).map_err(|err| {
         let ty = row.get_ref(2).map_or(Type::Null, |v| v.data_type());
-        rusqlite::Error::FromSqlConversionFailure(2, ty, format!("sale {}: {err}", id.0).into())
+        rusqlite::Error::FromSqlConversionFailure(2, ty, format!("sale {id}: {err}").into())
     })?;
 
     Ok((id, created_at, status))
@@ -234,7 +234,7 @@ fn parse_positive_sale_id(raw: &str) -> Option<SaleId> {
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    raw.parse::<i64>().ok().filter(|&id| id > 0).map(SaleId)
+    raw.parse::<i64>().ok().filter(|&id| id > 0).map(SaleId::new)
 }
 
 fn product_like_clause(param_idx: usize) -> String {

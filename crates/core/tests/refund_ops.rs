@@ -284,7 +284,7 @@ fn create_refund_rolls_back_on_missing_sale_non_completed_expired_window_and_ove
     let missing = create_refund(
         &mut conn,
         NewRefund {
-            sale_id: SaleId(9999),
+            sale_id: SaleId::new(9999),
             reason: "Missing".into(),
             lines: vec![NewRefundLine {
                 product_id: prod.id,
@@ -293,7 +293,7 @@ fn create_refund_rolls_back_on_missing_sale_non_completed_expired_window_and_ove
         },
         ts(2026, 12, 2, 10, 0, 0),
     );
-    assert!(matches!(missing, Err(RefundOpError::SaleNotFound(SaleId(9999)))));
+    assert!(matches!(missing, Err(RefundOpError::SaleNotFound(id)) if id == SaleId::new(9999)));
 
     // Open (ongoing) sale
     let open_sale = create_sale(&mut conn, ts(2026, 12, 1, 9, 0, 0)).unwrap();
@@ -358,7 +358,7 @@ fn create_refund_rolls_back_on_missing_sale_non_completed_expired_window_and_ove
     ));
 
     assert!(list_refunds_for_sale(&conn, open_sale.id).unwrap().is_empty());
-    assert!(list_refunds_for_sale(&conn, SaleId(9999)).unwrap().is_empty());
+    assert!(list_refunds_for_sale(&conn, SaleId::new(9999)).unwrap().is_empty());
 
     let unchanged_batch = list_product_batches(&conn, prod.id)
         .unwrap()

@@ -24,19 +24,19 @@ pub enum SaleOpError {
     Sale(#[from] SaleError),
     #[error(transparent)]
     Stock(#[from] StockError),
-    #[error("sale {} not found", .0.0)]
+    #[error("sale {0} not found")]
     SaleNotFound(SaleId),
-    #[error("product {} not found", .0.0)]
+    #[error("product {0} not found")]
     ProductNotFound(ProductId),
-    #[error("product {} is inactive", .0.0)]
+    #[error("product {0} is inactive")]
     ProductInactive(ProductId),
-    #[error("product {} has no stock cost yet", .0.0)]
+    #[error("product {0} has no stock cost yet")]
     ProductUnpriced(ProductId),
-    #[error("promo {} not found", .0.0)]
+    #[error("promo {0} not found")]
     PromoNotFound(PromoId),
-    #[error("promo {} is inactive", .0.0)]
+    #[error("promo {0} is inactive")]
     PromoInactive(PromoId),
-    #[error("promo {} brand does not match line brand", .0.0)]
+    #[error("promo {0} brand does not match line brand")]
     PromoBrandMismatch(PromoId),
     #[error("regular load amount must be greater than zero")]
     InvalidLoadAmount,

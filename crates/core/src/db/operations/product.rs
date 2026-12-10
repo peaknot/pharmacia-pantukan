@@ -22,9 +22,9 @@ pub enum ProductOpError {
     Product(#[from] ProductError),
     #[error(transparent)]
     Stock(#[from] StockError),
-    #[error("product {} not found", .0.0)]
+    #[error("product {0} not found")]
     ProductNotFound(ProductId),
-    #[error("stock batch {} not found", .0.0)]
+    #[error("stock batch {0} not found")]
     BatchNotFound(BatchId),
     #[error("computed selling price overflows maximum price")]
     PriceOverflow,
@@ -59,7 +59,7 @@ pub fn create_product(
         ],
     )?;
 
-    let id = ProductId(tx.last_insert_rowid());
+    let id = ProductId::new(tx.last_insert_rowid());
     tx.commit()?;
 
     Ok(Product {
@@ -163,7 +163,7 @@ pub fn receive_stock_batch(
         ],
     )?;
 
-    let id = BatchId(tx.last_insert_rowid());
+    let id = BatchId::new(tx.last_insert_rowid());
     tx.commit()?;
 
     Ok(StockBatch {

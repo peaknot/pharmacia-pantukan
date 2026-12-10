@@ -5,7 +5,18 @@ use chrono::NaiveDate;
 use super::money::{MarkupRate, PriceCents};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ProductId(pub i64);
+pub struct ProductId(i64);
+
+impl ProductId {
+    pub const fn new(id: i64) -> Self {
+        Self(id)
+    }
+
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
 impl fmt::Display for ProductId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)

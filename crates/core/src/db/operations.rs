@@ -107,7 +107,7 @@ pub(super) fn map_product_columns(row: &Row<'_>) -> rusqlite::Result<Product> {
             rusqlite::Error::FromSqlConversionFailure(
                 3,
                 ty,
-                format!("product {}: {err}", id.0).into(),
+                format!("product {id}: {err}").into(),
             )
         })?;
 

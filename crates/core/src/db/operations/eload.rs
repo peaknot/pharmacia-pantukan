@@ -25,7 +25,7 @@ pub enum ELoadOpError {
     Db(#[from] DbError),
     #[error(transparent)]
     ELoad(#[from] ELoadError),
-    #[error("promo {} not found", .0.0)]
+    #[error("promo {0} not found")]
     PromoNotFound(PromoId),
     #[error("promo code '{code}' already exists for {brand:?}")]
     DuplicatePromoCode { brand: LoadBrand, code: String },
@@ -61,7 +61,7 @@ pub fn create_promo(conn: &mut Connection, new_promo: NewPromo) -> Result<Promo,
     )
     .map_err(|err| map_promo_write_err(err, valid.brand, &valid.code))?;
 
-    let id = PromoId(tx.last_insert_rowid());
+    let id = PromoId::new(tx.last_insert_rowid());
     tx.commit()?;
 
     Ok(Promo {

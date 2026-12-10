@@ -88,36 +88,36 @@ fn conversions_round_trip() {
     assert_eq!(got_phone, phone);
 
     assert_eq!(
-        conn.query_row("SELECT ?1", params![ProductId(7)], |r| r
+        conn.query_row("SELECT ?1", params![ProductId::new(7)], |r| r
             .get::<_, ProductId>(0))
             .unwrap(),
-        ProductId(7)
+        ProductId::new(7)
     );
 
     assert_eq!(
-        conn.query_row("SELECT ?1", params![BatchId(8)], |r| r.get::<_, BatchId>(0))
+        conn.query_row("SELECT ?1", params![BatchId::new(8)], |r| r.get::<_, BatchId>(0))
             .unwrap(),
-        BatchId(8)
+        BatchId::new(8)
     );
 
     assert_eq!(
-        conn.query_row("SELECT ?1", params![SaleId(9)], |r| r.get::<_, SaleId>(0))
+        conn.query_row("SELECT ?1", params![SaleId::new(9)], |r| r.get::<_, SaleId>(0))
             .unwrap(),
-        SaleId(9)
+        SaleId::new(9)
     );
 
     assert_eq!(
-        conn.query_row("SELECT ?1", params![PromoId(10)], |r| r
+        conn.query_row("SELECT ?1", params![PromoId::new(10)], |r| r
             .get::<_, PromoId>(0))
             .unwrap(),
-        PromoId(10)
+        PromoId::new(10)
     );
 
     assert_eq!(
-        conn.query_row("SELECT ?1", params![RefundId(12)], |r| r
+        conn.query_row("SELECT ?1", params![RefundId::new(12)], |r| r
             .get::<_, RefundId>(0))
             .unwrap(),
-        RefundId(12)
+        RefundId::new(12)
     );
 
     let line_11 = ELoadLineId::new(11).unwrap();
@@ -226,14 +226,14 @@ fn conversions_round_trip() {
     );
 
     // Promo load stores promo_id; load_amount_cents is snapshotted from eload_promo in SQLite
-    let promo = LoadKind::Promo(PromoId(42));
+    let promo = LoadKind::Promo(PromoId::new(42));
     let (promo_id, regular_amount) = load_kind_to_sql(promo);
     let (got_promo, got_amount): (Option<PromoId>, Option<PriceCents>) = conn
         .query_row("SELECT ?1, ?2", params![promo_id, regular_amount], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })
         .unwrap();
-    assert_eq!(got_promo, Some(PromoId(42)));
+    assert_eq!(got_promo, Some(PromoId::new(42)));
     assert_eq!(got_amount, None);
     assert_eq!(load_kind_from_sql(got_promo, load_50).unwrap(), promo);
 
@@ -282,7 +282,7 @@ fn conversions_round_trip() {
     assert!(sale_status_from_sql("completed", None).is_err());
     assert!(load_status_from_sql("pending", None, Some("REF".into())).is_err());
     assert!(load_kind_from_sql(None, PriceCents::ZERO).is_err());
-    assert!(load_kind_from_sql(Some(PromoId(42)), PriceCents::ZERO).is_err());
+    assert!(load_kind_from_sql(Some(PromoId::new(42)), PriceCents::ZERO).is_err());
 
     // Multi-column Category conversion
     for category in [
@@ -801,11 +801,11 @@ fn views() {
         .unwrap();
 
     let sale = Sale {
-        id: SaleId(sale_id),
+        id: SaleId::new(sale_id),
         created_at: now,
         status: SaleStatus::OnGoing,
         goods: vec![GoodsLine {
-            product_id: ProductId(pid),
+            product_id: ProductId::new(pid),
             qty: 3,
             unit_price: PriceCents::from_cents(500),
         }],

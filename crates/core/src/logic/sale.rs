@@ -18,7 +18,7 @@ pub enum SaleError {
     QtyOverflow,
     #[error("sale total exceeds maximum supported amount")]
     TotalOverflow,
-    #[error("product {} not found in sale", .0.0)]
+    #[error("product {0} not found in sale")]
     GoodsNotFound(ProductId),
     #[error("cannot complete a sale with no goods or sent loads")]
     EmptySale,
@@ -290,7 +290,7 @@ mod tests {
 
     fn sample_sale(status: SaleStatus) -> Sale {
         Sale {
-            id: SaleId(1),
+            id: SaleId::new(1),
             created_at: Utc::now(),
             status,
             goods: vec![],
@@ -325,7 +325,7 @@ mod tests {
         sale = add_goods(
             sale,
             GoodsLine {
-                product_id: ProductId(1),
+                product_id: ProductId::new(1),
                 qty: 2,
                 unit_price: cents("12.50"),
             },
@@ -399,7 +399,7 @@ mod tests {
         let cancelled = cancel(ongoing.clone(), now).unwrap();
 
         let line = GoodsLine {
-            product_id: ProductId(1),
+            product_id: ProductId::new(1),
             qty: 1,
             unit_price: cents("10"),
         };
@@ -448,7 +448,7 @@ mod tests {
     fn add_goods_merges_duplicate_product_preserves_price_and_promotes_new() {
         let new_sale = sample_sale(SaleStatus::New);
         let first = GoodsLine {
-            product_id: ProductId(1),
+            product_id: ProductId::new(1),
             qty: 2,
             unit_price: cents("5.00"),
         };
@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(after_first.goods[0].qty, 2);
 
         let second = GoodsLine {
-            product_id: ProductId(1),
+            product_id: ProductId::new(1),
             qty: 3,
             unit_price: cents("9.99"),
         };
@@ -475,7 +475,7 @@ mod tests {
             add_goods(
                 ongoing.clone(),
                 GoodsLine {
-                    product_id: ProductId(1),
+                    product_id: ProductId::new(1),
                     qty: 0,
                     unit_price: PriceCents::from_cents(100),
                 },
@@ -486,7 +486,7 @@ mod tests {
         let maxed = add_goods(
             ongoing,
             GoodsLine {
-                product_id: ProductId(1),
+                product_id: ProductId::new(1),
                 qty: u32::MAX,
                 unit_price: PriceCents::from_cents(1),
             },
@@ -496,7 +496,7 @@ mod tests {
             add_goods(
                 maxed,
                 GoodsLine {
-                    product_id: ProductId(1),
+                    product_id: ProductId::new(1),
                     qty: 1,
                     unit_price: PriceCents::from_cents(1),
                 },
@@ -509,7 +509,7 @@ mod tests {
             add_goods(
                 paused,
                 GoodsLine {
-                    product_id: ProductId(1),
+                    product_id: ProductId::new(1),
                     qty: 1,
                     unit_price: PriceCents::from_cents(100),
                 },
@@ -523,37 +523,37 @@ mod tests {
         let sale = add_goods(
             sample_sale(SaleStatus::New),
             GoodsLine {
-                product_id: ProductId(1),
+                product_id: ProductId::new(1),
                 qty: 2,
                 unit_price: PriceCents::from_cents(500),
             },
         )
         .unwrap();
 
-        let updated = set_goods_qty(sale, ProductId(1), 7).unwrap();
+        let updated = set_goods_qty(sale, ProductId::new(1), 7).unwrap();
         assert_eq!(updated.goods[0].qty, 7);
 
         assert_eq!(
-            set_goods_qty(updated.clone(), ProductId(1), 0),
+            set_goods_qty(updated.clone(), ProductId::new(1), 0),
             Err(SaleError::InvalidQty)
         );
         assert_eq!(
-            set_goods_qty(updated.clone(), ProductId(99), 2),
-            Err(SaleError::GoodsNotFound(ProductId(99)))
+            set_goods_qty(updated.clone(), ProductId::new(99), 2),
+            Err(SaleError::GoodsNotFound(ProductId::new(99)))
         );
 
         let paused = pause(updated.clone()).unwrap();
         assert_eq!(
-            set_goods_qty(paused.clone(), ProductId(1), 3),
+            set_goods_qty(paused.clone(), ProductId::new(1), 3),
             Err(SaleError::Paused)
         );
-        assert_eq!(remove_goods(paused, ProductId(1)), Err(SaleError::Paused));
+        assert_eq!(remove_goods(paused, ProductId::new(1)), Err(SaleError::Paused));
 
-        let removed = remove_goods(updated, ProductId(1)).unwrap();
+        let removed = remove_goods(updated, ProductId::new(1)).unwrap();
         assert!(removed.goods.is_empty());
         assert_eq!(
-            remove_goods(removed, ProductId(1)),
-            Err(SaleError::GoodsNotFound(ProductId(1)))
+            remove_goods(removed, ProductId::new(1)),
+            Err(SaleError::GoodsNotFound(ProductId::new(1)))
         );
     }
 
@@ -687,7 +687,7 @@ mod tests {
             add_goods(
                 ongoing.clone(),
                 GoodsLine {
-                    product_id: ProductId(1),
+                    product_id: ProductId::new(1),
                     qty: 100_000,
                     unit_price: cents("500.00"),
                 },
@@ -699,7 +699,7 @@ mod tests {
         let big = add_goods(
             ongoing,
             GoodsLine {
-                product_id: ProductId(1),
+                product_id: ProductId::new(1),
                 qty: 1,
                 unit_price: PriceCents::from_cents(u32::MAX - 100),
             },
@@ -709,7 +709,7 @@ mod tests {
             add_goods(
                 big.clone(),
                 GoodsLine {
-                    product_id: ProductId(2),
+                    product_id: ProductId::new(2),
                     qty: 1,
                     unit_price: PriceCents::from_cents(200),
                 },
@@ -719,7 +719,7 @@ mod tests {
 
         // set_goods_qty overflow
         assert_eq!(
-            set_goods_qty(big.clone(), ProductId(1), 2),
+            set_goods_qty(big.clone(), ProductId::new(1), 2),
             Err(SaleError::TotalOverflow)
         );
 
