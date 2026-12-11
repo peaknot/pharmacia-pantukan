@@ -2,11 +2,13 @@ use chrono::{DateTime, Utc};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
-use crate::db::operations::{like_contains_patterns, push_param};
+use crate::SortDir;
+use crate::db::query::{like_contains_patterns, push_param};
 use crate::db::{DbError, sql_types};
-use crate::model::{
-    ELoadLine, ELoadLineId, GoodsLine, PriceCents, PromoId, Sale, SaleFilter, SaleId, SaleStatus,
-    SaleSummary,
+use crate::eload::PromoId;
+use crate::money::PriceCents;
+use crate::sale::{
+    ELoadLine, ELoadLineId, GoodsLine, Sale, SaleFilter, SaleId, SaleStatus, SaleSummary,
 };
 
 const SUMMARY_BASE_SELECT: &str = "\
@@ -34,7 +36,7 @@ pub fn get_sale(conn: &Connection, id: SaleId) -> Result<Option<Sale>, DbError> 
     }
 }
 
-pub(crate) fn load_sale(conn: &Connection, id: SaleId) -> Result<Option<Sale>, DbError> {
+pub(in crate::db) fn load_sale(conn: &Connection, id: SaleId) -> Result<Option<Sale>, DbError> {
     let header = conn
         .query_row(
             "SELECT id, created_at, status, closed_at FROM sale WHERE id = ?1",
@@ -123,8 +125,12 @@ pub fn list_sales(conn: &Connection, filter: &SaleFilter) -> Result<Vec<SaleSumm
         sql.push_str(&clauses.join(" AND "));
     }
 
+    let order_by = match filter.sort_dir {
+        SortDir::Asc => "s.created_at ASC, s.id ASC",
+        SortDir::Desc => "s.created_at DESC, s.id DESC",
+    };
     sql.push_str(" ORDER BY ");
-    sql.push_str(filter.sort_dir.as_ref());
+    sql.push_str(order_by);
 
     let mut stmt = conn.prepare(&sql)?;
     let param_refs: Vec<&dyn ToSql> = params.iter().map(Box::as_ref).collect();
@@ -234,7 +240,10 @@ fn parse_positive_sale_id(raw: &str) -> Option<SaleId> {
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    raw.parse::<i64>().ok().filter(|&id| id > 0).map(SaleId::new)
+    raw.parse::<i64>()
+        .ok()
+        .filter(|&id| id > 0)
+        .map(SaleId::new)
 }
 
 fn product_like_clause(param_idx: usize) -> String {

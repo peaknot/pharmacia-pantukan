@@ -1,16 +1,63 @@
-use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::HashMap;
+use std::fmt;
+
+use chrono::{DateTime, TimeDelta, Utc};
 use thiserror::Error;
 
-use crate::{
-    logic,
-    model::{
-        BatchAllocation, BatchId, NewRefund, NewRefundLine, PriceCents, ProductId, Refund,
-        RefundLine, Sale, SaleId, SaleStatus,
-    },
-};
+use crate::money::PriceCents;
+use crate::product::ProductId;
+use crate::sale::{self, Sale, SaleId, SaleStatus};
+use crate::stock::{BatchAllocation, BatchId};
 
 pub const MAX_REFUND_WINDOW: TimeDelta = TimeDelta::days(7);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RefundId(i64);
+
+impl RefundId {
+    pub const fn new(id: i64) -> Self {
+        Self(id)
+    }
+
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for RefundId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewRefundLine {
+    pub product_id: ProductId,
+    pub qty: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRefund {
+    pub sale_id: SaleId,
+    pub reason: String,
+    pub lines: Vec<NewRefundLine>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefundLine {
+    pub product_id: ProductId,
+    pub qty: u32,
+    pub unit_price: PriceCents,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refund {
+    pub id: RefundId,
+    pub sale_id: SaleId,
+    pub created_at: DateTime<Utc>,
+    pub reason: String,
+    pub lines: Vec<RefundLine>,
+}
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum RefundError {
@@ -115,7 +162,7 @@ pub fn plan_refund(
     let mut batch_restorations = Vec::new();
 
     for draft_line in valid_draft.lines {
-        let sale_line = logic::sale::get_goods_line(sale, draft_line.product_id)
+        let sale_line = sale::get_goods_line(sale, draft_line.product_id)
             .ok_or(RefundError::GoodsNotFound(draft_line.product_id))?;
 
         check_remaining_refunds(
@@ -235,6 +282,7 @@ fn validate_reason(reason: String, draft_line: &[NewRefundLine]) -> Result<Strin
     Ok(trimmed_reason.to_string())
 }
 
+// NOTE: think of a better fn name
 fn build_restored_by_slot(
     restored_batches: &[BatchAllocation],
 ) -> Result<RestoredSlot, RefundError> {
@@ -314,7 +362,7 @@ impl RestoredSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{BatchAllocation, BatchId, GoodsLine, NewRefundLine, RefundId, SaleStatus};
+    use crate::sale::GoodsLine;
     use chrono::TimeZone;
 
     fn ts(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> DateTime<Utc> {

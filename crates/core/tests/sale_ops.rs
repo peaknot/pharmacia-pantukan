@@ -1,19 +1,19 @@
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use pharmacia_core::SortDir;
 use pharmacia_core::db::open_in_memory;
-use pharmacia_core::db::operations::get::get_product;
-use pharmacia_core::db::operations::sale::{
+use pharmacia_core::db::product::get_product;
+use pharmacia_core::db::sale::{
     SaleOpError, add_goods, add_load, cancel_sale, complete_sale, create_sale, get_sale,
     list_sales, pause_sale, remove_goods, remove_load, resolve_load, resume_sale, set_goods_qty,
 };
-use pharmacia_core::db::sql_types::category_to_sql;
-use pharmacia_core::logic::sale::SaleError;
-use pharmacia_core::logic::stock::StockError;
-use pharmacia_core::model::{
-    BatchId, Category, Drug, ELoadLine, ELoadLineId, GoodsLine, LoadBrand, LoadKind, LoadOutcome,
-    LoadStatus, MarkupRate, Network, NewELoadLine, NewStockBatch, PhoneNumber, PriceCents,
-    ProductId, ProductStatus, PromoId, Sale, SaleFilter, SaleId, SaleStatus, SaleStatusKind,
-    SaleSummary, SortDir,
+use pharmacia_core::eload::{LoadBrand, Network, PhoneNumber, PromoId, PromoStatus};
+use pharmacia_core::money::{MarkupRate, PriceCents};
+use pharmacia_core::product::{Category, Drug, ProductId, ProductStatus};
+use pharmacia_core::sale::{
+    ELoadLine, ELoadLineId, GoodsLine, LoadKind, LoadOutcome, LoadStatus, NewELoadLine, Sale,
+    SaleError, SaleFilter, SaleId, SaleStatus, SaleStatusKind, SaleSummary,
 };
+use pharmacia_core::stock::{BatchId, NewStockBatch, StockError};
 use rusqlite::{Connection, params};
 
 fn cents(s: &str) -> PriceCents {
@@ -47,7 +47,11 @@ fn seed_product(
     category: &Category,
     status: ProductStatus,
 ) -> ProductId {
-    let (kind, brand_name, strength) = category_to_sql(category);
+    let kind = category.kind();
+    let (brand_name, strength) = match category {
+        Category::Medicine(drug) => (drug.brand_name.as_deref(), Some(drug.strength.as_str())),
+        _ => (None, None),
+    };
     conn.execute(
         "INSERT INTO product (name, category, brand_name, strength, markup_bp, price_override_cents, status)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -62,7 +66,7 @@ fn seed_promo(
     brand: LoadBrand,
     code: &str,
     load_amount: PriceCents,
-    status: ProductStatus,
+    status: PromoStatus,
 ) -> PromoId {
     conn.execute(
         "INSERT INTO eload_promo (brand, code, load_amount_cents, status)
@@ -113,7 +117,7 @@ fn get_sale_returns_none_and_full_sale_in_insertion_order() {
         LoadBrand::Globe,
         "GO50",
         cents("50.00"),
-        ProductStatus::Active,
+        PromoStatus::Active,
     );
 
     let created = ts(2026, 11, 24, 9, 0, 0);
@@ -799,14 +803,14 @@ fn add_load_promo_snapshots_catalog_and_rejects_missing_inactive_or_brand_mismat
         LoadBrand::Globe,
         "GO50",
         cents("49.00"),
-        ProductStatus::Active,
+        PromoStatus::Active,
     );
     let inactive_promo = seed_promo(
         &conn,
         LoadBrand::Globe,
         "OLD50",
         cents("49.00"),
-        ProductStatus::Inactive,
+        PromoStatus::Inactive,
     );
     let phone = PhoneNumber::parse("09171234567").unwrap();
     let sale = create_sale(&mut conn, ts(2026, 11, 24, 9, 0, 0)).unwrap();
@@ -1697,7 +1701,7 @@ fn get_sale_works_inside_transaction_and_reads_consistent_wal_snapshot() {
 
 #[test]
 fn complete_sale_records_fefo_batch_deductions_in_goods_line_batch() {
-    use pharmacia_core::db::operations::product::receive_stock_batch;
+    use pharmacia_core::db::stock::receive_stock_batch;
 
     let mut conn = open_in_memory().unwrap();
     let p1 = seed_product(
@@ -1795,7 +1799,7 @@ fn complete_sale_records_fefo_batch_deductions_in_goods_line_batch() {
 
 #[test]
 fn list_sales_query_matches_hash_id_bare_digits_product_tokens_and_escapes_wildcards() {
-    use pharmacia_core::db::operations::product::receive_stock_batch;
+    use pharmacia_core::db::stock::receive_stock_batch;
 
     let mut conn = open_in_memory().unwrap();
     let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();

@@ -4,11 +4,11 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, Row, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
+use super::sale::load_sale;
 use crate::db::DbError;
-use crate::db::operations::sale::read::load_sale;
-use crate::logic;
-use crate::logic::refund::RefundError;
-use crate::model::{BatchAllocation, NewRefund, Refund, RefundId, RefundLine, SaleId};
+use crate::refund::{self, NewRefund, Refund, RefundError, RefundId, RefundLine};
+use crate::sale::SaleId;
+use crate::stock::BatchAllocation;
 
 struct RefundHeaders {
     id: RefundId,
@@ -50,7 +50,7 @@ pub fn create_refund(
     let sold_batches = load_sold_batches(&tx, sale_id)?;
     let restored_batches = load_restored_batches(&tx, sale_id)?;
 
-    let planned = logic::refund::plan_refund(
+    let planned = refund::plan_refund(
         &sale,
         &prior_refunds,
         &sold_batches,

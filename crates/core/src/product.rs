@@ -1,7 +1,169 @@
+use std::fmt;
+
+use chrono::NaiveDate;
 use thiserror::Error;
 
-use crate::logic;
-use crate::model::{Category, CategoryKind, Drug, NewProduct, Product};
+use crate::SortDir;
+use crate::money::{MarkupRate, PriceCents};
+use crate::text;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProductId(i64);
+
+impl ProductId {
+    pub const fn new(id: i64) -> Self {
+        Self(id)
+    }
+
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for ProductId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProductStatus {
+    Active,
+    Inactive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drug {
+    pub brand_name: Option<String>,
+    pub strength: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Category {
+    Medicine(Drug),
+    Cosmetics,
+    Food,
+    Beverage,
+    Misc,
+}
+
+impl Category {
+    pub const fn kind(&self) -> CategoryKind {
+        match self {
+            Self::Medicine(_) => CategoryKind::Medicine,
+            Self::Cosmetics => CategoryKind::Cosmetics,
+            Self::Food => CategoryKind::Food,
+            Self::Beverage => CategoryKind::Beverage,
+            Self::Misc => CategoryKind::Misc,
+        }
+    }
+}
+
+// NOTE: could be expressed as bitflags
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CategoryKind {
+    Medicine,
+    Cosmetics,
+    Food,
+    Beverage,
+    Misc,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewProduct {
+    // Generic name for Category::Medicine. product name for all other categories.
+    pub name: String,
+    pub size: Option<String>,
+    pub markup: MarkupRate,
+    pub price_override: Option<PriceCents>,
+    pub category: Category,
+    pub status: ProductStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Product {
+    pub id: ProductId,
+    // Generic name for Category::Medicine. product name for all other categories.
+    pub name: String,
+    pub size: Option<String>,
+    pub markup: MarkupRate,
+    pub price_override: Option<PriceCents>,
+    pub category: Category,
+    pub status: ProductStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductWithStock {
+    pub product: Product,
+    pub unit_cost: Option<PriceCents>,
+    pub price: Option<PriceCents>,
+    pub on_hand: u32,
+    pub expired_on_hand: u32,
+    pub next_expiry: Option<NaiveDate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SellableProduct {
+    pub product: Product,
+    pub unit_cost: Option<PriceCents>,
+    pub price: Option<PriceCents>,
+    pub sellable_on_hand: u32,
+    pub expired_on_hand: u32,
+    pub next_sellable_expiry: Option<NaiveDate>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpiryFilter {
+    // Earliest in-stock batch expired strictly before `as_of` (`next_expiry < as_of`).
+    Expired { as_of: NaiveDate },
+    // Earliest in-stock batch expires on or before `cutoff` (`next_expiry <= cutoff`).
+    // Includes already-expired in-stock products.
+    ExpiringBy { cutoff: NaiveDate },
+    // Earliest in-stock batch expires within `from..=to` (inclusive).
+    Between { from: NaiveDate, to: NaiveDate },
+    // No `next_expiry` (out of stock or only undated batches on hand).
+    NoExpiry,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProductSortBy {
+    #[default]
+    Name,
+    Price,
+    Stock,
+    NextExpiry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductFilter {
+    pub query: Option<String>,
+    pub category: Option<CategoryKind>,
+    pub status: Option<ProductStatus>,
+    pub min_price: Option<PriceCents>,
+    pub max_price: Option<PriceCents>,
+    pub min_stock: Option<u32>,
+    pub max_stock: Option<u32>,
+    pub expiry: Option<ExpiryFilter>,
+    pub sort_by: ProductSortBy,
+    pub sort_dir: SortDir,
+}
+
+impl Default for ProductFilter {
+    fn default() -> Self {
+        Self {
+            query: None,
+            category: None,
+            status: Some(ProductStatus::Active),
+            min_price: None,
+            max_price: None,
+            min_stock: None,
+            max_stock: None,
+            expiry: None,
+            sort_by: ProductSortBy::default(),
+            sort_dir: SortDir::default(),
+        }
+    }
+}
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum ProductError {
@@ -16,8 +178,8 @@ pub enum ProductError {
 }
 
 pub fn validate_new_product(mut product: NewProduct) -> Result<NewProduct, ProductError> {
-    product.name = logic::trim_required(product.name, ProductError::BlankName)?;
-    product.size = logic::trim_optional(product.size, ProductError::BlankSize)?;
+    product.name = text::trim_required(product.name, ProductError::BlankName)?;
+    product.size = text::trim_optional(product.size, ProductError::BlankSize)?;
     product.category = validate_category(product.category)?;
 
     Ok(product)
@@ -47,27 +209,16 @@ pub fn validate_product(product: Product) -> Result<Product, ProductError> {
 fn validate_category(category: Category) -> Result<Category, ProductError> {
     match category {
         Category::Medicine(drug) => Ok(Category::Medicine(Drug {
-            brand_name: logic::trim_optional(drug.brand_name, ProductError::BlankBrandName)?,
-            strength: logic::trim_required(drug.strength, ProductError::BlankStrength)?,
+            brand_name: text::trim_optional(drug.brand_name, ProductError::BlankBrandName)?,
+            strength: text::trim_required(drug.strength, ProductError::BlankStrength)?,
         })),
         other => Ok(other),
-    }
-}
-
-pub fn category_kind(category: &Category) -> CategoryKind {
-    match category {
-        Category::Medicine(_) => CategoryKind::Medicine,
-        Category::Cosmetics => CategoryKind::Cosmetics,
-        Category::Food => CategoryKind::Food,
-        Category::Beverage => CategoryKind::Beverage,
-        Category::Misc => CategoryKind::Misc,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Drug, MarkupRate, PriceCents, ProductId, ProductStatus};
 
     fn medicine(brand: Option<&str>, strength: &str) -> Category {
         Category::Medicine(Drug {
@@ -85,6 +236,22 @@ mod tests {
             category,
             status: ProductStatus::Active,
         }
+    }
+
+    #[test]
+    fn product_filter_defaults_to_active_and_name_asc() {
+        let filter = ProductFilter::default();
+
+        assert_eq!(filter.query, None);
+        assert_eq!(filter.category, None);
+        assert_eq!(filter.status, Some(ProductStatus::Active));
+        assert_eq!(filter.min_price, None);
+        assert_eq!(filter.max_price, None);
+        assert_eq!(filter.min_stock, None);
+        assert_eq!(filter.max_stock, None);
+        assert_eq!(filter.expiry, None);
+        assert_eq!(filter.sort_by, ProductSortBy::Name);
+        assert_eq!(filter.sort_dir, SortDir::Asc);
     }
 
     #[test]
@@ -190,13 +357,10 @@ mod tests {
             brand_name: Some("Biogesic".into()),
             strength: "500 mg".into(),
         };
-        assert_eq!(
-            category_kind(&Category::Medicine(drug)),
-            CategoryKind::Medicine
-        );
-        assert_eq!(category_kind(&Category::Cosmetics), CategoryKind::Cosmetics);
-        assert_eq!(category_kind(&Category::Food), CategoryKind::Food);
-        assert_eq!(category_kind(&Category::Beverage), CategoryKind::Beverage);
-        assert_eq!(category_kind(&Category::Misc), CategoryKind::Misc);
+        assert_eq!(Category::Medicine(drug).kind(), CategoryKind::Medicine);
+        assert_eq!(Category::Cosmetics.kind(), CategoryKind::Cosmetics);
+        assert_eq!(Category::Food.kind(), CategoryKind::Food);
+        assert_eq!(Category::Beverage.kind(), CategoryKind::Beverage);
+        assert_eq!(Category::Misc.kind(), CategoryKind::Misc);
     }
 }

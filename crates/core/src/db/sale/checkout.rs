@@ -1,12 +1,13 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
-use crate::db::operations::{STOCK_BATCH_SELECT, map_stock_batch_row};
-use crate::db::operations::sale::SaleOpError;
-use crate::db::operations::sale::read::load_sale;
-use crate::db::operations::sale::write::update_sale_status;
-use crate::logic;
-use crate::model::{BatchAllocation, ProductId, ProductStatus, Sale, SaleId, StockBatch};
+use super::SaleOpError;
+use super::read::load_sale;
+use super::write::update_sale_status;
+use crate::db::stock::{STOCK_BATCH_SELECT, map_stock_batch_row};
+use crate::product::{ProductId, ProductStatus};
+use crate::sale::{self, Sale, SaleId};
+use crate::stock::{self, BatchAllocation, StockBatch};
 
 pub fn complete_sale(
     conn: &mut Connection,
@@ -16,7 +17,7 @@ pub fn complete_sale(
 ) -> Result<Sale, SaleOpError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let sale = load_sale(&tx, sale_id)?.ok_or(SaleOpError::SaleNotFound(sale_id))?;
-    let completed = logic::sale::complete(sale, now)?;
+    let completed = sale::complete(sale, now)?;
 
     let mut deductions: Vec<BatchAllocation> = Vec::new();
     for line in &completed.goods {
@@ -32,7 +33,7 @@ pub fn complete_sale(
 
         let batches = load_in_stock_batches(&tx, line.product_id)?;
 
-        deductions.extend(logic::stock::allocate_fefo(
+        deductions.extend(stock::allocate_fefo(
             line.product_id,
             &batches,
             line.qty,

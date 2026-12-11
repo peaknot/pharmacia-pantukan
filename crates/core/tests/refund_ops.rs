@@ -1,22 +1,21 @@
 use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
 use pharmacia_core::db::open_in_memory;
-use pharmacia_core::db::operations::get::get_product;
-use pharmacia_core::db::operations::product::{
-    create_product, discard_expired_batch, list_product_batches, receive_stock_batch,
-    update_product,
-};
-use pharmacia_core::db::operations::refund::{
-    RefundOpError, create_refund, list_refunds_for_sale,
-};
-use pharmacia_core::db::operations::sale::{
+use pharmacia_core::db::product::{create_product, get_product, update_product};
+use pharmacia_core::db::refund::{RefundOpError, create_refund, list_refunds_for_sale};
+use pharmacia_core::db::sale::{
     add_goods, add_load, complete_sale, create_sale, list_sales, resolve_load,
 };
-use pharmacia_core::logic::refund::RefundError;
-use pharmacia_core::model::{
-    Category, Drug, LoadBrand, LoadKind, LoadOutcome, MarkupRate, NewELoadLine, NewProduct,
-    NewRefund, NewRefundLine, NewStockBatch, PhoneNumber, PriceCents, Product, ProductStatus,
-    SaleFilter, SaleId, SaleStatusKind,
+use pharmacia_core::db::stock::{
+    discard_expired_batch, list_product_batches, receive_stock_batch,
 };
+use pharmacia_core::eload::{LoadBrand, PhoneNumber};
+use pharmacia_core::money::{MarkupRate, PriceCents};
+use pharmacia_core::product::{Category, Drug, NewProduct, Product, ProductStatus};
+use pharmacia_core::refund::{NewRefund, NewRefundLine, RefundError};
+use pharmacia_core::sale::{
+    ELoadLineId, LoadKind, LoadOutcome, NewELoadLine, SaleFilter, SaleId, SaleStatusKind,
+};
+use pharmacia_core::stock::NewStockBatch;
 use rusqlite::Connection;
 
 fn cents(s: &str) -> PriceCents {
@@ -97,7 +96,7 @@ fn partial_and_followup_refunds_restore_fefo_batches_and_update_sale_summary() {
     resolve_load(
         &mut conn,
         sale.id,
-        pharmacia_core::model::ELoadLineId::FIRST,
+        ELoadLineId::FIRST,
         LoadOutcome::Sent {
             reference: Some("REF1".into()),
         },

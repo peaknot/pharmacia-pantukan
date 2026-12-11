@@ -1,14 +1,14 @@
 use chrono::{NaiveDate, Utc};
+use pharmacia_core::SortDir;
 use pharmacia_core::db::open_in_memory;
-use pharmacia_core::db::operations::get::get_product;
-use pharmacia_core::db::operations::list::{list_products, list_sellable_products};
-use pharmacia_core::db::operations::product::{discard_expired_batch, list_product_batches};
-use pharmacia_core::db::sql_types::category_to_sql;
-use pharmacia_core::logic::stock::sellable_qty;
-use pharmacia_core::model::{
-    Category, CategoryKind, Drug, ExpiryFilter, MarkupRate, PriceCents, Product, ProductFilter,
-    ProductId, ProductSortBy, ProductStatus, ProductWithStock, SellableProduct, SortDir,
+use pharmacia_core::db::product::{get_product, list_products, list_sellable_products};
+use pharmacia_core::db::stock::{discard_expired_batch, list_product_batches};
+use pharmacia_core::money::{MarkupRate, PriceCents};
+use pharmacia_core::product::{
+    Category, CategoryKind, Drug, ExpiryFilter, Product, ProductFilter, ProductId, ProductSortBy,
+    ProductStatus, ProductWithStock, SellableProduct,
 };
+use pharmacia_core::stock::sellable_qty;
 use rusqlite::{Connection, params};
 
 fn date(y: i32, m: u32, d: u32) -> NaiveDate {
@@ -36,7 +36,11 @@ fn insert_product(
     category: &Category,
     status: ProductStatus,
 ) -> ProductId {
-    let (kind, brand_name, strength) = category_to_sql(category);
+    let kind = category.kind();
+    let (brand_name, strength) = match category {
+        Category::Medicine(drug) => (drug.brand_name.as_deref(), Some(drug.strength.as_str())),
+        _ => (None, None),
+    };
     conn.execute(
         "INSERT INTO product (name, category, brand_name, strength, size, markup_bp, price_override_cents, status)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

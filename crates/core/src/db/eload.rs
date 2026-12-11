@@ -2,13 +2,11 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, TransactionBehavior, p
 use thiserror::Error;
 
 use crate::db::DbError;
-use crate::db::operations::{like_contains_patterns, push_param};
-use crate::logic;
-use crate::logic::eload::ELoadError;
-use crate::model::{
-    LoadBrand, MarkupRate, Network, NetworkMarkup, NewPromo, PriceCents, Promo, PromoFilter,
-    PromoId,
+use crate::db::query::{like_contains_patterns, push_param};
+use crate::eload::{
+    self, ELoadError, LoadBrand, Network, NetworkMarkup, NewPromo, Promo, PromoFilter, PromoId,
 };
+use crate::money::{MarkupRate, PriceCents};
 
 const PROMO_BASE_SELECT: &str = "\
 SELECT id,
@@ -40,11 +38,11 @@ impl From<rusqlite::Error> for ELoadOpError {
 }
 
 pub fn create_promo(conn: &mut Connection, new_promo: NewPromo) -> Result<Promo, ELoadOpError> {
-    let valid = logic::eload::validate_new_promo(new_promo)?;
+    let valid = eload::validate_new_promo(new_promo)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-    let rate = query_network_markup(&tx, logic::eload::network_of(valid.brand))?;
-    if logic::eload::checked_load_price(rate, valid.load_amount).is_none() {
+    let rate = query_network_markup(&tx, valid.brand.network())?;
+    if eload::checked_load_price(rate, valid.load_amount).is_none() {
         return Err(ELoadOpError::PriceOverflow);
     }
 
@@ -75,7 +73,7 @@ pub fn create_promo(conn: &mut Connection, new_promo: NewPromo) -> Result<Promo,
 }
 
 pub fn update_promo(conn: &mut Connection, promo: Promo) -> Result<Promo, ELoadOpError> {
-    let valid = logic::eload::validate_promo(promo)?;
+    let valid = eload::validate_promo(promo)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     let changed = tx
@@ -102,8 +100,8 @@ pub fn update_promo(conn: &mut Connection, promo: Promo) -> Result<Promo, ELoadO
         return Err(ELoadOpError::PromoNotFound(valid.id));
     }
 
-    let rate = query_network_markup(&tx, logic::eload::network_of(valid.brand))?;
-    if logic::eload::checked_load_price(rate, valid.load_amount).is_none() {
+    let rate = query_network_markup(&tx, valid.brand.network())?;
+    if eload::checked_load_price(rate, valid.load_amount).is_none() {
         return Err(ELoadOpError::PriceOverflow);
     }
 
@@ -180,17 +178,17 @@ pub fn set_markup(
     network: Network,
     rate: MarkupRate,
 ) -> Result<MarkupRate, ELoadOpError> {
-    let valid = logic::eload::validate_markup(rate)?;
+    let valid = eload::validate_markup(rate)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-    let [brand_a, brand_b] = logic::eload::brands_of(network);
+    let [brand_a, brand_b] = network.brands();
     let max_load: Option<PriceCents> = tx.query_row(
         "SELECT MAX(load_amount_cents) FROM eload_promo WHERE brand IN (?1, ?2)",
         params![brand_a, brand_b],
         |row| row.get(0),
     )?;
     if let Some(load_amount) = max_load
-        && logic::eload::checked_load_price(valid, load_amount).is_none()
+        && eload::checked_load_price(valid, load_amount).is_none()
     {
         return Err(ELoadOpError::PriceOverflow);
     }

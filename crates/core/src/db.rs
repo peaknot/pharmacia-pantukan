@@ -1,6 +1,12 @@
-pub mod migrations;
-pub mod operations;
-pub mod sql_types;
+mod migrations;
+mod query;
+mod sql_types;
+
+pub mod eload;
+pub mod product;
+pub mod refund;
+pub mod sale;
+pub mod stock;
 
 use rusqlite::Connection;
 use std::path::Path;

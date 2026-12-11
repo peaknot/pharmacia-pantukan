@@ -1,15 +1,16 @@
 use chrono::{TimeZone, Utc};
 use pharmacia_core::db::open_in_memory;
-use pharmacia_core::db::operations::eload::{
+use pharmacia_core::db::eload::{
     ELoadOpError, create_promo, get_markup, get_promo, list_markups, list_promos, set_markup,
     update_promo,
 };
-use pharmacia_core::db::operations::sale::{add_load, create_sale};
-use pharmacia_core::logic::eload::ELoadError;
-use pharmacia_core::model::{
-    LoadBrand, LoadKind, MarkupRate, Network, NetworkMarkup, NewELoadLine, NewPromo, PhoneNumber,
-    PriceCents, ProductStatus, Promo, PromoFilter, PromoId,
+use pharmacia_core::db::sale::{add_load, create_sale};
+use pharmacia_core::eload::{
+    ELoadError, LoadBrand, Network, NetworkMarkup, NewPromo, PhoneNumber, Promo, PromoFilter,
+    PromoId, PromoStatus,
 };
+use pharmacia_core::money::{MarkupRate, PriceCents};
+use pharmacia_core::sale::{LoadKind, NewELoadLine};
 
 fn cents(s: &str) -> PriceCents {
     PriceCents::try_from(s).unwrap()
@@ -31,7 +32,7 @@ fn create_get_and_update_promo_round_trips_and_trims() {
             code: "  GO50 ".into(),
             description: Some(" 5GB all-access, 3 days ".into()),
             load_amount: cents("50.00"),
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         },
     )
     .unwrap();
@@ -40,7 +41,7 @@ fn create_get_and_update_promo_round_trips_and_trims() {
     assert_eq!(created.code, "GO50");
     assert_eq!(created.description.as_deref(), Some("5GB all-access, 3 days"));
     assert_eq!(created.load_amount, cents("50.00"));
-    assert_eq!(created.status, ProductStatus::Active);
+    assert_eq!(created.status, PromoStatus::Active);
     assert_eq!(get_promo(&conn, created.id).unwrap(), Some(created.clone()));
 
     let updated = update_promo(
@@ -51,7 +52,7 @@ fn create_get_and_update_promo_round_trips_and_trims() {
             code: " EZ50 ".into(),
             description: None,
             load_amount: cents("50.00"),
-            status: ProductStatus::Inactive,
+            status: PromoStatus::Inactive,
         },
     )
     .unwrap();
@@ -61,7 +62,7 @@ fn create_get_and_update_promo_round_trips_and_trims() {
     assert_eq!(updated.code, "EZ50");
     assert_eq!(updated.description, None);
     assert_eq!(updated.load_amount, cents("50.00"));
-    assert_eq!(updated.status, ProductStatus::Inactive);
+    assert_eq!(updated.status, PromoStatus::Inactive);
     assert_eq!(get_promo(&conn, created.id).unwrap(), Some(updated));
 }
 
@@ -76,7 +77,7 @@ fn list_promos_filters_by_brand_status_and_escaped_query_and_orders() {
             code: "giga50".into(),
             description: Some("2GB + 100% unli texts".into()),
             load_amount: cents("50.00"),
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         },
     )
     .unwrap();
@@ -87,7 +88,7 @@ fn list_promos_filters_by_brand_status_and_escaped_query_and_orders() {
             code: "ALLDATA_50".into(),
             description: Some("2GB shareable".into()),
             load_amount: cents("50.00"),
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         },
     )
     .unwrap();
@@ -98,7 +99,7 @@ fn list_promos_filters_by_brand_status_and_escaped_query_and_orders() {
             code: "GO50".into(),
             description: Some("5GB all-access".into()),
             load_amount: cents("50.00"),
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         },
     )
     .unwrap();
@@ -109,7 +110,7 @@ fn list_promos_filters_by_brand_status_and_escaped_query_and_orders() {
             code: "GO90_OLD".into(),
             description: Some("Retired promo".into()),
             load_amount: cents("90.00"),
-            status: ProductStatus::Inactive,
+            status: PromoStatus::Inactive,
         },
     )
     .unwrap();
@@ -137,7 +138,7 @@ fn list_promos_filters_by_brand_status_and_escaped_query_and_orders() {
     let inactive = list_promos(
         &conn,
         &PromoFilter {
-            status: Some(ProductStatus::Inactive),
+            status: Some(PromoStatus::Inactive),
             ..Default::default()
         },
     )
@@ -177,7 +178,7 @@ fn promo_ops_reject_duplicate_brand_code_missing_id_and_invalid_fields() {
             code: "GIGA50".into(),
             description: None,
             load_amount: cents("50.00"),
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         },
     )
     .unwrap();
@@ -190,7 +191,7 @@ fn promo_ops_reject_duplicate_brand_code_missing_id_and_invalid_fields() {
             code: "GIGA50".into(),
             description: None,
             load_amount: cents("50.00"),
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         },
     )
     .unwrap();
@@ -203,7 +204,7 @@ fn promo_ops_reject_duplicate_brand_code_missing_id_and_invalid_fields() {
             code: " GIGA50 ".into(),
             description: None,
             load_amount: cents("50.00"),
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         },
     )
     .unwrap_err();
@@ -255,7 +256,7 @@ fn promo_ops_reject_duplicate_brand_code_missing_id_and_invalid_fields() {
             code: "BAD10".into(),
             description: None,
             load_amount: PriceCents::ZERO,
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         },
     )
     .unwrap_err();
@@ -273,7 +274,7 @@ fn promo_ops_reject_duplicate_brand_code_missing_id_and_invalid_fields() {
             code: "HUGE".into(),
             description: None,
             load_amount: PriceCents::from_cents(u32::MAX),
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         },
     )
     .unwrap_err();
@@ -286,7 +287,7 @@ fn promo_ops_reject_duplicate_brand_code_missing_id_and_invalid_fields() {
             code: "MAXTNT".into(),
             description: None,
             load_amount: PriceCents::from_cents(u32::MAX),
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         },
     )
     .unwrap();
@@ -368,7 +369,7 @@ fn markup_ops_default_to_zero_update_validate_bounds_and_price_regular_and_promo
             code: "SURFSAYA20".into(),
             description: None,
             load_amount: cents("20.00"),
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         },
     )
     .unwrap();
@@ -379,7 +380,7 @@ fn markup_ops_default_to_zero_update_validate_bounds_and_price_regular_and_promo
             code: "EZ75".into(),
             description: None,
             load_amount: cents("75.00"),
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         },
     )
     .unwrap();

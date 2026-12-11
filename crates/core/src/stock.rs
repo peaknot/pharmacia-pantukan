@@ -1,9 +1,64 @@
+use std::fmt;
+
 use chrono::{DateTime, NaiveDate, Utc};
 use thiserror::Error;
 
-use crate::model::{
-    BatchAllocation, BatchDiscard, BatchId, NewStockBatch, PriceCents, ProductId, StockBatch,
-};
+use crate::money::{PriceCents, batch_unit_cost};
+use crate::product::ProductId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BatchId(i64);
+
+impl BatchId {
+    pub const fn new(id: i64) -> Self {
+        Self(id)
+    }
+
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for BatchId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchDiscard {
+    pub qty: u32,
+    pub discarded_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewStockBatch {
+    pub product_id: ProductId,
+    pub qty_received: u32,
+    pub total_cost: PriceCents,
+    pub expiry: Option<NaiveDate>,
+    pub received_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StockBatch {
+    pub id: BatchId,
+    pub product_id: ProductId,
+    pub qty_received: u32,
+    pub qty_on_hand: u32,
+    pub total_cost: PriceCents,
+    pub unit_cost: PriceCents,
+    pub expiry: Option<NaiveDate>,
+    pub received_at: DateTime<Utc>,
+    pub discarded: Option<BatchDiscard>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchAllocation {
+    pub product_id: ProductId,
+    pub batch_id: BatchId,
+    pub qty: u32,
+}
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum StockError {
@@ -24,8 +79,8 @@ pub enum StockError {
 }
 
 pub fn validate_new_batch(batch: NewStockBatch) -> Result<(NewStockBatch, PriceCents), StockError> {
-    let unit_cost = crate::logic::pricing::batch_unit_cost(batch.total_cost, batch.qty_received)
-        .ok_or(StockError::InvalidQty)?;
+    let unit_cost =
+        batch_unit_cost(batch.total_cost, batch.qty_received).ok_or(StockError::InvalidQty)?;
     Ok((batch, unit_cost))
 }
 
@@ -41,30 +96,21 @@ pub fn next_fefo_batch_id(
         .map(|b| b.id)
 }
 
-pub fn sellable_qty(
-    batches: &[StockBatch],
-    product_id: ProductId,
-    today: NaiveDate,
-) -> u32 {
+pub fn sellable_qty(batches: &[StockBatch], product_id: ProductId, today: NaiveDate) -> u32 {
     let sum: u64 = batches
         .iter()
         .filter(|b| is_eligible(b, product_id, today))
         .map(|b| u64::from(b.qty_on_hand))
         .sum();
+    // NOTE: why u32 max
     u32::try_from(sum).unwrap_or(u32::MAX)
 }
 
-pub fn expired_qty(
-    batches: &[StockBatch],
-    product_id: ProductId,
-    today: NaiveDate,
-) -> u32 {
+pub fn expired_qty(batches: &[StockBatch], product_id: ProductId, today: NaiveDate) -> u32 {
     let sum: u64 = batches
         .iter()
         .filter(|b| {
-            b.product_id == product_id
-                && b.qty_on_hand > 0
-                && b.expiry.is_some_and(|d| d < today)
+            b.product_id == product_id && b.qty_on_hand > 0 && b.expiry.is_some_and(|d| d < today)
         })
         .map(|b| u64::from(b.qty_on_hand))
         .sum();
@@ -89,6 +135,7 @@ pub fn effective_next_expiry(
     today: NaiveDate,
 ) -> Option<NaiveDate> {
     let has_eligible = batches.iter().any(|b| is_eligible(b, product_id, today));
+
     if has_eligible {
         next_sellable_expiry(batches, product_id, today)
     } else {
@@ -108,9 +155,11 @@ pub fn discard_expired_batch(
     if batch.qty_on_hand == 0 {
         return Err(StockError::BatchEmpty { batch_id: batch.id });
     }
+
     if batch.expiry.is_none_or(|d| d >= today) {
         return Err(StockError::BatchNotExpired { batch_id: batch.id });
     }
+
     let prev_discarded = batch.discarded.map_or(0, |d| d.qty);
     Ok(StockBatch {
         qty_on_hand: 0,
@@ -174,6 +223,7 @@ pub fn allocate_fefo(
 
     Ok(deductions)
 }
+
 fn check_elgibility_and_availability(
     batches: &[StockBatch],
     product_id: ProductId,
@@ -222,7 +272,6 @@ mod tests {
     use chrono::{DateTime, TimeZone, Utc};
 
     use super::*;
-    use crate::model::{BatchAllocation, BatchId, NewStockBatch, PriceCents};
 
     #[test]
     fn validate_new_batch_rejects_zero_and_accepts_positive_qty() {
@@ -309,7 +358,10 @@ mod tests {
             batch(2, 10, 5, Some(date(2026, 11, 23)), ts(9)),
             batch(3, 99, 5, Some(date(2027, 1, 1)), ts(9)),
         ];
-        assert_eq!(next_fefo_batch_id(&unavailable, ProductId::new(10), today), None);
+        assert_eq!(
+            next_fefo_batch_id(&unavailable, ProductId::new(10), today),
+            None
+        );
     }
 
     fn date(y: i32, m: u32, d: u32) -> NaiveDate {
@@ -675,7 +727,10 @@ mod tests {
             batch(1, 10, 4, Some(date(2026, 10, 1)), ts(7)),
             batch(2, 10, 10, None, ts(8)),
         ];
-        assert_eq!(effective_next_expiry(&undated_valid_and_expired, pid, today), None);
+        assert_eq!(
+            effective_next_expiry(&undated_valid_and_expired, pid, today),
+            None
+        );
     }
 
     #[test]

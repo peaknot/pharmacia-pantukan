@@ -1,11 +1,12 @@
 use chrono::{DateTime, Utc};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 
-use crate::model::{
-    BatchDiscard, BatchId, Category, CategoryKind, Drug, ELoadLineId, LoadBrand, LoadKind,
-    LoadStatus, MarkupRate, Network, PhoneNumber, PhoneParseError, PriceCents, ProductId,
-    ProductStatus, PromoId, RefundId, SaleId, SaleStatus, SaleStatusKind,
-};
+use crate::eload::{LoadBrand, Network, PhoneNumber, PhoneParseError, PromoId, PromoStatus};
+use crate::money::{MarkupRate, PriceCents};
+use crate::product::{Category, CategoryKind, Drug, ProductId, ProductStatus};
+use crate::refund::RefundId;
+use crate::sale::{ELoadLineId, LoadKind, LoadStatus, SaleId, SaleStatus, SaleStatusKind};
+use crate::stock::{BatchDiscard, BatchId};
 
 macro_rules! impl_id_to_sql {
     ($ty:ty) => {
@@ -104,6 +105,28 @@ impl FromSql for ProductStatus {
             "inactive" => Ok(Self::Inactive),
             other => Err(FromSqlError::Other(
                 format!("unknown product status: {other}").into(),
+            )),
+        }
+    }
+}
+
+impl ToSql for PromoStatus {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        let s = match self {
+            Self::Active => "active",
+            Self::Inactive => "inactive",
+        };
+        Ok(ToSqlOutput::from(s))
+    }
+}
+
+impl FromSql for PromoStatus {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "active" => Ok(Self::Active),
+            "inactive" => Ok(Self::Inactive),
+            other => Err(FromSqlError::Other(
+                format!("unknown promo status: {other}").into(),
             )),
         }
     }
@@ -215,7 +238,7 @@ impl FromSql for SaleStatusKind {
     }
 }
 
-pub fn sale_status_to_sql(status: &SaleStatus) -> (&'static str, Option<DateTime<Utc>>) {
+pub(super) fn sale_status_to_sql(status: &SaleStatus) -> (&'static str, Option<DateTime<Utc>>) {
     match *status {
         SaleStatus::New => ("new", None),
         SaleStatus::OnGoing => ("ongoing", None),
@@ -225,7 +248,7 @@ pub fn sale_status_to_sql(status: &SaleStatus) -> (&'static str, Option<DateTime
     }
 }
 
-pub fn sale_status_from_sql(
+pub(super) fn sale_status_from_sql(
     status: &str,
     closed_at: Option<DateTime<Utc>>,
 ) -> Result<SaleStatus, FromSqlError> {
@@ -241,14 +264,7 @@ pub fn sale_status_from_sql(
     }
 }
 
-pub fn load_kind_to_sql(kind: LoadKind) -> (Option<PromoId>, Option<PriceCents>) {
-    match kind {
-        LoadKind::Regular { amount } => (None, Some(amount)),
-        LoadKind::Promo(id) => (Some(id), None),
-    }
-}
-
-pub fn load_kind_from_sql(
+pub(super) fn load_kind_from_sql(
     promo_id: Option<PromoId>,
     load_amount: PriceCents,
 ) -> Result<LoadKind, FromSqlError> {
@@ -266,7 +282,7 @@ pub fn load_kind_from_sql(
     }
 }
 
-pub fn load_status_to_sql(
+pub(super) fn load_status_to_sql(
     status: &LoadStatus,
 ) -> (&'static str, Option<DateTime<Utc>>, Option<&str>) {
     match status {
@@ -276,7 +292,7 @@ pub fn load_status_to_sql(
     }
 }
 
-pub fn load_status_from_sql(
+pub(super) fn load_status_from_sql(
     status: &str,
     resolved_at: Option<DateTime<Utc>>,
     reference: Option<String>,
@@ -291,7 +307,7 @@ pub fn load_status_from_sql(
     }
 }
 
-pub fn category_to_sql(category: &Category) -> (CategoryKind, Option<&str>, Option<&str>) {
+pub(super) fn category_to_sql(category: &Category) -> (CategoryKind, Option<&str>, Option<&str>) {
     match category {
         Category::Medicine(drug) => (
             CategoryKind::Medicine,
@@ -305,7 +321,7 @@ pub fn category_to_sql(category: &Category) -> (CategoryKind, Option<&str>, Opti
     }
 }
 
-pub fn category_from_sql(
+pub(super) fn category_from_sql(
     kind: CategoryKind,
     brand_name: Option<String>,
     strength: Option<String>,
@@ -332,6 +348,7 @@ pub fn category_from_sql(
         )),
     }
 }
+
 fn validate_medicine(brand_name: Option<&str>, strength: &str) -> Result<(), FromSqlError> {
     if brand_name.is_some_and(|s| s.trim().is_empty()) {
         return Err(FromSqlError::Other(
@@ -347,7 +364,7 @@ fn validate_medicine(brand_name: Option<&str>, strength: &str) -> Result<(), Fro
     Ok(())
 }
 
-pub fn batch_discard_from_sql(
+pub(super) fn batch_discard_from_sql(
     qty_discarded: u32,
     discarded_at: Option<DateTime<Utc>>,
 ) -> Result<Option<BatchDiscard>, FromSqlError> {
@@ -358,5 +375,309 @@ pub fn batch_discard_from_sql(
             format!("invalid stock_batch discard state (qty_discarded={q}, discarded_at={d:?})")
                 .into(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::params;
+
+    use super::*;
+    use crate::db::open_in_memory;
+
+    #[test]
+    fn conversions_round_trip() {
+        let conn = open_in_memory().unwrap();
+        let now = Utc::now();
+
+        // Round-trip single-column types via SQLite SELECT ?1
+        let price = PriceCents::try_from("125.50").unwrap();
+
+        let got_price: PriceCents = conn
+            .query_row("SELECT ?1", params![price], |r| r.get(0))
+            .unwrap();
+        assert_eq!(got_price, price);
+
+        let max_price = PriceCents::from_cents(u32::MAX);
+        let got_max_price: PriceCents = conn
+            .query_row("SELECT ?1", params![max_price], |r| r.get(0))
+            .unwrap();
+        assert_eq!(got_max_price, max_price);
+
+        for raw_rate in ["2.5", "150"] {
+            let rate = MarkupRate::try_from(raw_rate).unwrap();
+
+            let got_rate: MarkupRate = conn
+                .query_row("SELECT ?1", params![rate], |r| r.get(0))
+                .unwrap();
+            assert_eq!(got_rate, rate);
+        }
+
+        let phone = PhoneNumber::parse("+639171234567").unwrap();
+
+        let got_phone: PhoneNumber = conn
+            .query_row("SELECT ?1", params![&phone], |r| r.get(0))
+            .unwrap();
+        assert_eq!(got_phone, phone);
+
+        assert_eq!(
+            conn.query_row("SELECT ?1", params![ProductId::new(7)], |r| r
+                .get::<_, ProductId>(0))
+                .unwrap(),
+            ProductId::new(7)
+        );
+
+        assert_eq!(
+            conn.query_row("SELECT ?1", params![BatchId::new(8)], |r| r
+                .get::<_, BatchId>(0))
+                .unwrap(),
+            BatchId::new(8)
+        );
+
+        assert_eq!(
+            conn.query_row("SELECT ?1", params![SaleId::new(9)], |r| r
+                .get::<_, SaleId>(0))
+                .unwrap(),
+            SaleId::new(9)
+        );
+
+        assert_eq!(
+            conn.query_row("SELECT ?1", params![PromoId::new(10)], |r| r
+                .get::<_, PromoId>(0))
+                .unwrap(),
+            PromoId::new(10)
+        );
+
+        assert_eq!(
+            conn.query_row("SELECT ?1", params![RefundId::new(12)], |r| r
+                .get::<_, RefundId>(0))
+                .unwrap(),
+            RefundId::new(12)
+        );
+
+        let line_11 = ELoadLineId::new(11).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT ?1", params![line_11], |r| r
+                .get::<_, ELoadLineId>(0))
+                .unwrap(),
+            line_11
+        );
+        assert!(
+            conn.query_row("SELECT 0", [], |r| r.get::<_, ELoadLineId>(0))
+                .is_err()
+        );
+        assert!(
+            conn.query_row("SELECT -1", [], |r| r.get::<_, ELoadLineId>(0))
+                .is_err()
+        );
+
+        for status in [ProductStatus::Active, ProductStatus::Inactive] {
+            let got: ProductStatus = conn
+                .query_row("SELECT ?1", params![status], |r| r.get(0))
+                .unwrap();
+            assert_eq!(got, status);
+        }
+
+        for status in [PromoStatus::Active, PromoStatus::Inactive] {
+            let got: PromoStatus = conn
+                .query_row("SELECT ?1", params![status], |r| r.get(0))
+                .unwrap();
+            assert_eq!(got, status);
+        }
+        let bad_promo_status: Result<PromoStatus, _> =
+            conn.query_row("SELECT 'bogus'", [], |r| r.get(0));
+        assert!(bad_promo_status.is_err());
+
+        for kind in [
+            CategoryKind::Medicine,
+            CategoryKind::Cosmetics,
+            CategoryKind::Food,
+            CategoryKind::Beverage,
+            CategoryKind::Misc,
+        ] {
+            let got: CategoryKind = conn
+                .query_row("SELECT ?1", params![kind], |r| r.get(0))
+                .unwrap();
+            assert_eq!(got, kind);
+        }
+
+        for brand in [
+            LoadBrand::Smart,
+            LoadBrand::Tnt,
+            LoadBrand::Globe,
+            LoadBrand::Tm,
+        ] {
+            let got: LoadBrand = conn
+                .query_row("SELECT ?1", params![brand], |r| r.get(0))
+                .unwrap();
+            assert_eq!(got, brand);
+        }
+
+        for net in [Network::Smart, Network::Globe] {
+            let got: Network = conn
+                .query_row("SELECT ?1", params![net], |r| r.get(0))
+                .unwrap();
+            assert_eq!(got, net);
+        }
+
+        for kind in [
+            SaleStatusKind::New,
+            SaleStatusKind::OnGoing,
+            SaleStatusKind::Paused,
+            SaleStatusKind::Completed,
+            SaleStatusKind::Cancelled,
+        ] {
+            let got: SaleStatusKind = conn
+                .query_row("SELECT ?1", params![kind], |r| r.get(0))
+                .unwrap();
+            assert_eq!(got, kind);
+        }
+        let bad_sale_status: Result<SaleStatusKind, _> =
+            conn.query_row("SELECT 'bogus'", [], |r| r.get(0));
+        assert!(bad_sale_status.is_err());
+
+        // Multi-column helpers
+        for sale_status in [
+            SaleStatus::New,
+            SaleStatus::OnGoing,
+            SaleStatus::Paused,
+            SaleStatus::Completed { completed_at: now },
+            SaleStatus::Cancelled { cancelled_at: now },
+        ] {
+            let (s, ts) = sale_status_to_sql(&sale_status);
+            let (s_out, ts_out): (String, Option<DateTime<Utc>>) = conn
+                .query_row("SELECT ?1, ?2", params![s, ts], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap();
+            assert_eq!(sale_status_from_sql(&s_out, ts_out).unwrap(), sale_status);
+        }
+
+        let load_50 = PriceCents::try_from("50").unwrap();
+
+        // Regular load decodes from (None, load_amount)
+        assert_eq!(
+            load_kind_from_sql(None, load_50).unwrap(),
+            LoadKind::Regular { amount: load_50 }
+        );
+
+        // Promo load decodes from (Some(promo_id), load_amount)
+        assert_eq!(
+            load_kind_from_sql(Some(PromoId::new(42)), load_50).unwrap(),
+            LoadKind::Promo(PromoId::new(42))
+        );
+
+        for load_status in [
+            LoadStatus::Pending,
+            LoadStatus::Sent {
+                at: now,
+                reference: Some("REF99".into()),
+            },
+            LoadStatus::Sent {
+                at: now,
+                reference: None,
+            },
+            LoadStatus::Failed { at: now },
+        ] {
+            let (s, ts, rf) = load_status_to_sql(&load_status);
+            let (s_out, ts_out, rf_out): (String, Option<DateTime<Utc>>, Option<String>) = conn
+                .query_row("SELECT ?1, ?2, ?3", params![s, ts, rf], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .unwrap();
+            assert_eq!(
+                load_status_from_sql(&s_out, ts_out, rf_out).unwrap(),
+                load_status
+            );
+        }
+
+        // Bad values return an error instead of panicking
+        let bad_phone: Result<PhoneNumber, _> =
+            conn.query_row("SELECT 'not-a-phone'", [], |r| r.get(0));
+        assert!(bad_phone.is_err());
+
+        let bad_price: Result<PriceCents, _> = conn.query_row("SELECT -100", [], |r| r.get(0));
+        assert!(bad_price.is_err());
+
+        let overflow_price: Result<PriceCents, _> =
+            conn.query_row("SELECT ?1", params![i64::from(u32::MAX) + 1], |r| r.get(0));
+        assert!(overflow_price.is_err());
+
+        let bad_rate: Result<MarkupRate, _> = conn.query_row("SELECT 100001", [], |r| r.get(0));
+        assert!(bad_rate.is_err());
+
+        let negative_rate: Result<MarkupRate, _> = conn.query_row("SELECT -1", [], |r| r.get(0));
+        assert!(negative_rate.is_err());
+
+        assert!(sale_status_from_sql("completed", None).is_err());
+        assert!(load_status_from_sql("pending", None, Some("REF".into())).is_err());
+        assert!(load_kind_from_sql(None, PriceCents::ZERO).is_err());
+        assert!(load_kind_from_sql(Some(PromoId::new(42)), PriceCents::ZERO).is_err());
+
+        // Multi-column BatchDiscard conversion
+        assert_eq!(batch_discard_from_sql(0, None).unwrap(), None);
+        assert_eq!(
+            batch_discard_from_sql(3, Some(now)).unwrap(),
+            Some(BatchDiscard {
+                qty: 3,
+                discarded_at: now,
+            })
+        );
+        assert!(batch_discard_from_sql(0, Some(now)).is_err());
+        assert!(batch_discard_from_sql(3, None).is_err());
+
+        // Multi-column Category conversion
+        for category in [
+            Category::Medicine(Drug {
+                brand_name: Some("Biogesic".into()),
+                strength: "500 mg".into(),
+            }),
+            Category::Medicine(Drug {
+                brand_name: None,
+                strength: "200 mg".into(),
+            }),
+            Category::Cosmetics,
+            Category::Food,
+            Category::Beverage,
+            Category::Misc,
+        ] {
+            let (kind, brand, strength) = category_to_sql(&category);
+            let (kind_out, brand_out, strength_out): (
+                CategoryKind,
+                Option<String>,
+                Option<String>,
+            ) = conn
+                .query_row("SELECT ?1, ?2, ?3", params![kind, brand, strength], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .unwrap();
+            assert_eq!(
+                category_from_sql(kind_out, brand_out, strength_out).unwrap(),
+                category
+            );
+        }
+
+        assert!(category_from_sql(CategoryKind::Food, Some("Brand".into()), None).is_err());
+        assert!(category_from_sql(CategoryKind::Beverage, None, Some("500 mg".into())).is_err());
+        assert!(
+            category_from_sql(
+                CategoryKind::Misc,
+                Some("Brand".into()),
+                Some("10 mg".into())
+            )
+            .is_err()
+        );
+        assert!(category_from_sql(CategoryKind::Medicine, None, None).is_err());
+        assert!(category_from_sql(CategoryKind::Medicine, Some("Biogesic".into()), None).is_err());
+        assert!(
+            category_from_sql(
+                CategoryKind::Medicine,
+                Some("   ".into()),
+                Some("500 mg".into())
+            )
+            .is_err()
+        );
+        assert!(category_from_sql(CategoryKind::Medicine, None, Some("".into())).is_err());
+        assert!(category_from_sql(CategoryKind::Medicine, None, Some("   ".into())).is_err());
     }
 }

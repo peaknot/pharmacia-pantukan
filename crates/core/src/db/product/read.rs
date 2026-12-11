@@ -1,19 +1,71 @@
 use std::cmp::Reverse;
 
 use chrono::NaiveDate;
-use rusqlite::{Connection, ToSql};
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
-use crate::db::DbError;
-use crate::db::operations::{
-    BASE_SELECT, PRODUCT_SELECT, build_product_with_stock, build_sellable_product,
-    like_contains_patterns, load_batches_for_products, map_product_base_row, map_product_columns,
-    order_by_clause, push_param,
+use crate::SortDir;
+use crate::db::query::{like_contains_patterns, push_param};
+use crate::db::stock::{load_batches_for_product, load_batches_for_products};
+use crate::db::{DbError, sql_types};
+use crate::money::resolve_selling_price;
+use crate::product::{
+    CategoryKind, ExpiryFilter, Product, ProductFilter, ProductId, ProductSortBy, ProductStatus,
+    ProductWithStock, SellableProduct,
 };
-use crate::model::{
-    CategoryKind, ExpiryFilter, ProductFilter, ProductId, ProductSortBy, ProductStatus,
-    ProductWithStock, SellableProduct, SortDir,
+use crate::stock::{
+    StockBatch, derive_unit_cost, effective_next_expiry, expired_qty, next_sellable_expiry,
+    sellable_qty,
 };
 
+const PRODUCT_SELECT: &str = "\
+SELECT p.id,
+       p.name,
+       p.category,
+       p.brand_name,
+       p.strength,
+       p.size,
+       p.markup_bp,
+       p.price_override_cents,
+       p.status
+FROM product p";
+
+const BASE_SELECT: &str = "\
+SELECT p.id,
+       p.name,
+       p.category,
+       p.brand_name,
+       p.strength,
+       p.size,
+       p.markup_bp,
+       p.price_override_cents,
+       p.status,
+       ps.on_hand,
+       ps.next_expiry
+FROM product p
+JOIN product_stock ps ON ps.product_id = p.id";
+
+struct ProductBaseRow {
+    product: Product,
+    on_hand: u32,
+}
+
+pub fn get_product(
+    conn: &Connection,
+    id: ProductId,
+    today: NaiveDate,
+) -> Result<Option<ProductWithStock>, DbError> {
+    if conn.is_autocommit() {
+        let tx = conn.unchecked_transaction()?;
+        let item = load_product(&tx, id, today)?;
+        tx.commit()?;
+        Ok(item)
+    } else {
+        load_product(conn, id, today)
+    }
+}
+
+// NOTE: Mergable with list_sellable_products
 pub fn list_products(
     conn: &Connection,
     filter: &ProductFilter,
@@ -43,6 +95,25 @@ pub fn list_sellable_products(
     } else {
         load_sellable_products(conn, query, category, today)
     }
+}
+
+fn load_product(
+    conn: &Connection,
+    id: ProductId,
+    today: NaiveDate,
+) -> Result<Option<ProductWithStock>, DbError> {
+    let sql = format!("{BASE_SELECT} WHERE p.id = ?1");
+
+    let base = conn
+        .query_row(&sql, params![id], map_product_base_row)
+        .optional()?;
+
+    let Some(base) = base else {
+        return Ok(None);
+    };
+
+    let batches = load_batches_for_product(conn, base.product.id)?;
+    Ok(Some(build_product_with_stock(base, &batches, today)))
 }
 
 fn load_sellable_products(
@@ -149,6 +220,103 @@ fn load_products(
     }
 
     Ok(products)
+}
+
+fn order_by_clause(sort_by: ProductSortBy, sort_dir: SortDir) -> &'static str {
+    match (sort_by, sort_dir) {
+        (ProductSortBy::Name, SortDir::Asc) => {
+            "p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
+        }
+        (ProductSortBy::Name, SortDir::Desc) => {
+            "p.name COLLATE NOCASE DESC, p.brand_name COLLATE NOCASE DESC NULLS LAST, p.id ASC"
+        }
+        (ProductSortBy::Price | ProductSortBy::NextExpiry, SortDir::Asc | SortDir::Desc) => {
+            "p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
+        }
+        (ProductSortBy::Stock, SortDir::Asc) => {
+            "ps.on_hand ASC, p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
+        }
+        (ProductSortBy::Stock, SortDir::Desc) => {
+            "ps.on_hand DESC, p.name COLLATE NOCASE ASC, p.brand_name COLLATE NOCASE ASC NULLS FIRST, p.id ASC"
+        }
+    }
+}
+
+fn map_product_columns(row: &Row<'_>) -> rusqlite::Result<Product> {
+    let id: ProductId = row.get(0)?;
+    let category_kind: CategoryKind = row.get(2)?;
+    let brand_name: Option<String> = row.get(3)?;
+    let strength: Option<String> = row.get(4)?;
+
+    let category =
+        sql_types::category_from_sql(category_kind, brand_name, strength).map_err(|err| {
+            let ty = row.get_ref(3).map_or(Type::Null, |v| v.data_type());
+            rusqlite::Error::FromSqlConversionFailure(3, ty, format!("product {id}: {err}").into())
+        })?;
+
+    Ok(Product {
+        id,
+        name: row.get(1)?,
+        size: row.get(5)?,
+        markup: row.get(6)?,
+        price_override: row.get(7)?,
+        category,
+        status: row.get(8)?,
+    })
+}
+
+fn map_product_base_row(row: &Row<'_>) -> rusqlite::Result<ProductBaseRow> {
+    let product = map_product_columns(row)?;
+    let on_hand: u32 = row.get(9)?;
+
+    Ok(ProductBaseRow { product, on_hand })
+}
+
+fn build_product_with_stock(
+    base_row: ProductBaseRow,
+    batches: &[StockBatch],
+    today: NaiveDate,
+) -> ProductWithStock {
+    let id = base_row.product.id;
+    let unit_cost = derive_unit_cost(batches, id, today);
+    let price = resolve_selling_price(
+        unit_cost,
+        base_row.product.markup,
+        base_row.product.price_override,
+    );
+    let expired_on_hand = expired_qty(batches, id, today);
+    let next_expiry = effective_next_expiry(batches, id, today);
+
+    ProductWithStock {
+        product: base_row.product,
+        unit_cost,
+        price,
+        on_hand: base_row.on_hand,
+        expired_on_hand,
+        next_expiry,
+    }
+}
+
+fn build_sellable_product(
+    product: Product,
+    batches: &[StockBatch],
+    today: NaiveDate,
+) -> SellableProduct {
+    let id = product.id;
+    let unit_cost = derive_unit_cost(batches, id, today);
+    let price = resolve_selling_price(unit_cost, product.markup, product.price_override);
+    let sellable_on_hand = sellable_qty(batches, id, today);
+    let expired_on_hand = expired_qty(batches, id, today);
+    let next_sellable_expiry = next_sellable_expiry(batches, id, today);
+
+    SellableProduct {
+        product,
+        unit_cost,
+        price,
+        sellable_on_hand,
+        expired_on_hand,
+        next_sellable_expiry,
+    }
 }
 
 fn matches_post_filters(item: &ProductWithStock, filter: &ProductFilter) -> bool {

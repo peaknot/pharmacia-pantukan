@@ -1,16 +1,18 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::db::operations::load_batches_for_product;
-use crate::db::operations::sale::SaleOpError;
-use crate::db::operations::sale::read::load_sale;
+use super::SaleOpError;
+use super::read::load_sale;
+use crate::db::stock::load_batches_for_product;
 use crate::db::{DbError, sql_types};
-use crate::logic;
-use crate::logic::sale::SaleError;
-use crate::model::{
-    ELoadLineId, GoodsLine, LoadBrand, LoadKind, LoadOutcome, MarkupRate, NewELoadLine, PriceCents,
-    ProductId, ProductStatus, PromoId, Sale, SaleId, SaleStatus,
+use crate::eload::{self, LoadBrand, PromoId, PromoStatus};
+use crate::money::{MarkupRate, PriceCents, resolve_selling_price};
+use crate::product::{ProductId, ProductStatus};
+use crate::sale::{
+    self, ELoadLineId, GoodsLine, LoadKind, LoadOutcome, NewELoadLine, Sale, SaleError, SaleId,
+    SaleStatus,
 };
+use crate::stock;
 
 pub fn create_sale(conn: &mut Connection, now: DateTime<Utc>) -> Result<Sale, DbError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -43,6 +45,7 @@ pub fn add_goods(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let sale = load_sale(&tx, sale_id)?.ok_or(SaleOpError::SaleNotFound(sale_id))?;
 
+    // TODO: make this into a local data type
     let (markup, price_override, status): (MarkupRate, Option<PriceCents>, ProductStatus) = tx
         .query_row(
             "SELECT markup_bp, price_override_cents, status FROM product WHERE id = ?1",
@@ -57,14 +60,13 @@ pub fn add_goods(
     }
 
     let batches = load_batches_for_product(&tx, product_id)?;
-    let unit_cost = logic::stock::derive_unit_cost(&batches, product_id, today)
+    let unit_cost = stock::derive_unit_cost(&batches, product_id, today)
         .ok_or(SaleOpError::ProductUnpriced(product_id))?;
-    let unit_price =
-        logic::pricing::resolve_selling_price(Some(unit_cost), markup, price_override)
-            .ok_or(SaleError::TotalOverflow)?;
+    let unit_price = resolve_selling_price(Some(unit_cost), markup, price_override)
+        .ok_or(SaleError::TotalOverflow)?;
 
     let prev_status = sale.status;
-    let updated = logic::sale::add_goods(
+    let updated = sale::add_goods(
         sale,
         GoodsLine {
             product_id,
@@ -103,13 +105,14 @@ pub fn set_goods_qty(
 ) -> Result<Sale, SaleOpError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let sale = load_sale(&tx, sale_id)?.ok_or(SaleOpError::SaleNotFound(sale_id))?;
-    let updated = logic::sale::set_goods_qty(sale, product_id, qty)?;
+    let updated = sale::set_goods_qty(sale, product_id, qty)?;
 
     let status: ProductStatus = tx.query_row(
         "SELECT status FROM product WHERE id = ?1",
         params![product_id],
         |row| row.get(0),
     )?;
+
     if status != ProductStatus::Active {
         return Err(SaleOpError::ProductInactive(product_id));
     }
@@ -130,7 +133,7 @@ pub fn remove_goods(
 ) -> Result<Sale, SaleOpError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let sale = load_sale(&tx, sale_id)?.ok_or(SaleOpError::SaleNotFound(sale_id))?;
-    let updated = logic::sale::remove_goods(sale, product_id)?;
+    let updated = sale::remove_goods(sale, product_id)?;
 
     tx.execute(
         "DELETE FROM goods_line WHERE sale_id = ?1 AND product_id = ?2",
@@ -151,7 +154,7 @@ pub fn add_load(
     let (promo_id, load_amount, price) = resolve_eload_pricing(&tx, &line)?;
 
     let prev_status = sale.status;
-    let updated = logic::sale::add_load(sale, line, price)?;
+    let updated = sale::add_load(sale, line, price)?;
     let added = updated.loads.last().expect("added load line must exist");
 
     let (status_str, resolved_at, reference) = sql_types::load_status_to_sql(&added.status);
@@ -187,7 +190,7 @@ pub fn remove_load(
 ) -> Result<Sale, SaleOpError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let sale = load_sale(&tx, sale_id)?.ok_or(SaleOpError::SaleNotFound(sale_id))?;
-    let updated = logic::sale::remove_load(sale, line_id)?;
+    let updated = sale::remove_load(sale, line_id)?;
 
     tx.execute(
         "DELETE FROM eload_line WHERE sale_id = ?1 AND line_no = ?2",
@@ -207,7 +210,7 @@ pub fn resolve_load(
 ) -> Result<Sale, SaleOpError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let sale = load_sale(&tx, sale_id)?.ok_or(SaleOpError::SaleNotFound(sale_id))?;
-    let updated = logic::sale::resolve_load(sale, line_id, outcome, now)?;
+    let updated = sale::resolve_load(sale, line_id, outcome, now)?;
 
     let resolved = updated
         .loads
@@ -226,11 +229,11 @@ pub fn resolve_load(
 }
 
 pub fn pause_sale(conn: &mut Connection, sale_id: SaleId) -> Result<Sale, SaleOpError> {
-    transition_sale(conn, sale_id, logic::sale::pause)
+    transition_sale(conn, sale_id, sale::pause)
 }
 
 pub fn resume_sale(conn: &mut Connection, sale_id: SaleId) -> Result<Sale, SaleOpError> {
-    transition_sale(conn, sale_id, logic::sale::resume)
+    transition_sale(conn, sale_id, sale::resume)
 }
 
 pub fn cancel_sale(
@@ -238,7 +241,7 @@ pub fn cancel_sale(
     sale_id: SaleId,
     now: DateTime<Utc>,
 ) -> Result<Sale, SaleOpError> {
-    transition_sale(conn, sale_id, |sale| logic::sale::cancel(sale, now))
+    transition_sale(conn, sale_id, |sale| sale::cancel(sale, now))
 }
 
 fn transition_sale(
@@ -286,7 +289,7 @@ fn resolve_eload_pricing(
         }
 
         LoadKind::Promo(promo_id) => {
-            let (brand, load_amount, status): (LoadBrand, PriceCents, ProductStatus) = tx
+            let (brand, load_amount, status): (LoadBrand, PriceCents, PromoStatus) = tx
                 .query_row(
                     "SELECT brand, load_amount_cents, status FROM eload_promo WHERE id = ?1",
                     params![promo_id],
@@ -295,7 +298,7 @@ fn resolve_eload_pricing(
                 .optional()?
                 .ok_or(SaleOpError::PromoNotFound(promo_id))?;
 
-            if status != ProductStatus::Active {
+            if status != PromoStatus::Active {
                 return Err(SaleOpError::PromoInactive(promo_id));
             }
 
@@ -307,15 +310,14 @@ fn resolve_eload_pricing(
         }
     };
 
-    let network = logic::eload::network_of(line.brand);
+    let network = line.brand.network();
     let rate: MarkupRate = tx.query_row(
         "SELECT rate_bp FROM eload_markup WHERE network = ?1",
         params![network],
         |row| row.get(0),
     )?;
 
-    let price =
-        logic::eload::checked_load_price(rate, load_amount).ok_or(SaleError::TotalOverflow)?;
+    let price = eload::checked_load_price(rate, load_amount).ok_or(SaleError::TotalOverflow)?;
 
     Ok((promo_id, load_amount, price))
 }

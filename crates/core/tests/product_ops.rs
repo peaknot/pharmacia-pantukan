@@ -1,16 +1,18 @@
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use pharmacia_core::db::open_in_memory;
-use pharmacia_core::db::operations::product::{
-    ProductOpError, create_product, discard_expired_batch, get_product, list_product_batches,
-    list_products, receive_stock_batch, update_product,
+use pharmacia_core::db::product::{
+    ProductOpError, create_product, get_product, list_products, update_product,
 };
-use pharmacia_core::db::operations::sale::{add_goods, complete_sale, create_sale};
-use pharmacia_core::logic::product::ProductError;
-use pharmacia_core::logic::stock::StockError;
-use pharmacia_core::model::{
-    BatchDiscard, BatchId, Category, Drug, MarkupRate, NewProduct, NewStockBatch, PriceCents,
-    Product, ProductFilter, ProductId, ProductStatus, ProductWithStock, StockBatch,
+use pharmacia_core::db::sale::{add_goods, complete_sale, create_sale};
+use pharmacia_core::db::stock::{
+    StockOpError, discard_expired_batch, list_product_batches, receive_stock_batch,
 };
+use pharmacia_core::money::{MarkupRate, PriceCents};
+use pharmacia_core::product::{
+    Category, Drug, NewProduct, Product, ProductError, ProductFilter, ProductId, ProductStatus,
+    ProductWithStock,
+};
+use pharmacia_core::stock::{BatchDiscard, BatchId, NewStockBatch, StockBatch, StockError};
 use rusqlite::params;
 
 fn date(y: i32, m: u32, d: u32) -> NaiveDate {
@@ -464,7 +466,7 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
         },
     )
     .unwrap_err();
-    assert!(matches!(zero_qty, ProductOpError::Stock(StockError::InvalidQty)));
+    assert!(matches!(zero_qty, StockOpError::Stock(StockError::InvalidQty)));
 
     let missing_batch = receive_stock_batch(
         &mut conn,
@@ -477,7 +479,7 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
         },
     )
     .unwrap_err();
-    assert!(matches!(missing_batch, ProductOpError::ProductNotFound(id) if id == missing_id));
+    assert!(matches!(missing_batch, StockOpError::ProductNotFound(id) if id == missing_id));
 
     // PriceOverflow guards on receive_stock_batch and update_product without partial writes.
     let overflow_prod = create_product(
@@ -503,7 +505,7 @@ fn product_and_batch_ops_return_typed_errors_without_partial_writes() {
         },
     )
     .unwrap_err();
-    assert!(matches!(batch_overflow, ProductOpError::PriceOverflow));
+    assert!(matches!(batch_overflow, StockOpError::PriceOverflow));
     assert!(list_product_batches(&conn, overflow_prod.id).unwrap().is_empty());
 
     // Batch at ₱30,000,000.00 fits with 2% markup, but updating markup to 100% overflows u32 cents.
@@ -642,14 +644,14 @@ fn discard_expired_batch_zeroes_stock_preserves_history_and_validates_errors() {
     // Missing batch -> BatchNotFound
     assert!(matches!(
         discard_expired_batch(&mut conn, BatchId::new(9999), discard_at, discard_day).unwrap_err(),
-        ProductOpError::BatchNotFound(id) if id == BatchId::new(9999)
+        StockOpError::BatchNotFound(id) if id == BatchId::new(9999)
     ));
 
     // Expiring today, future, and undated batches -> BatchNotExpired without mutating DB
     for valid_id in [expiring_today.id, future_batch.id, undated_batch.id] {
         assert!(matches!(
             discard_expired_batch(&mut conn, valid_id, discard_at, discard_day).unwrap_err(),
-            ProductOpError::Stock(StockError::BatchNotExpired { batch_id }) if batch_id == valid_id
+            StockOpError::Stock(StockError::BatchNotExpired { batch_id }) if batch_id == valid_id
         ));
     }
 
@@ -668,7 +670,7 @@ fn discard_expired_batch_zeroes_stock_preserves_history_and_validates_errors() {
     // Repeating discard on already-discarded batch -> BatchEmpty
     assert!(matches!(
         discard_expired_batch(&mut conn, expired_batch.id, discard_at, discard_day).unwrap_err(),
-        ProductOpError::Stock(StockError::BatchEmpty { batch_id }) if batch_id == expired_batch.id
+        StockOpError::Stock(StockError::BatchEmpty { batch_id }) if batch_id == expired_batch.id
     ));
 
     // Discarded batch sorts after active FEFO batches and persists BatchDiscard in SQLite.

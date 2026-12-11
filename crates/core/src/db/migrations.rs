@@ -4,7 +4,7 @@ use super::DbError;
 
 const MIGRATIONS: &[&str] = &[include_str!("../../migrations/0001_init.sql")];
 
-pub(crate) fn migrate(conn: &mut Connection) -> Result<(), DbError> {
+pub(super) fn migrate(conn: &mut Connection) -> Result<(), DbError> {
     let current: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let supported = MIGRATIONS.len() as i64;
 

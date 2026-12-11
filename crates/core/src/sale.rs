@@ -1,10 +1,172 @@
+use std::fmt;
+use std::num::NonZeroU32;
+
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
-use crate::model::{
-    ELoadLine, ELoadLineId, GoodsLine, LoadOutcome, LoadStatus, NewELoadLine, PriceCents,
-    ProductId, Sale, SaleStatus,
-};
+use crate::SortDir;
+use crate::eload::{LoadBrand, PhoneNumber, PromoId};
+use crate::money::PriceCents;
+use crate::product::ProductId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SaleId(i64);
+
+impl SaleId {
+    pub const fn new(id: i64) -> Self {
+        Self(id)
+    }
+
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for SaleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SaleStatusKind {
+    New,
+    OnGoing,
+    Paused,
+    Completed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaleStatus {
+    New,
+    OnGoing,
+    Paused,
+    Completed { completed_at: DateTime<Utc> },
+    Cancelled { cancelled_at: DateTime<Utc> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sale {
+    pub id: SaleId,
+    pub created_at: DateTime<Utc>,
+    pub status: SaleStatus,
+    pub goods: Vec<GoodsLine>,
+    pub loads: Vec<ELoadLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaleSummary {
+    pub id: SaleId,
+    pub created_at: DateTime<Utc>,
+    pub status: SaleStatus,
+    pub goods_total: PriceCents,
+    pub total: PriceCents,
+    pub refunded: PriceCents,
+    pub goods_lines: u32,
+    pub load_lines: u32,
+    pub pending_loads: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaleFilter {
+    pub statuses: Option<Vec<SaleStatusKind>>,
+    pub created_from: Option<DateTime<Utc>>,
+    pub created_to: Option<DateTime<Utc>>,
+    pub query: Option<String>,
+    pub sort_dir: SortDir,
+}
+
+impl Default for SaleFilter {
+    fn default() -> Self {
+        Self {
+            statuses: None,
+            created_from: None,
+            created_to: None,
+            query: None,
+            sort_dir: SortDir::Desc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoodsLine {
+    pub product_id: ProductId,
+    pub qty: u32,
+    pub unit_price: PriceCents,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LoadKind {
+    Regular { amount: PriceCents },
+    Promo(PromoId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadStatus {
+    Pending,
+    Sent {
+        at: DateTime<Utc>,
+        reference: Option<String>,
+    },
+    Failed {
+        at: DateTime<Utc>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadOutcome {
+    Sent { reference: Option<String> },
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ELoadLineId(NonZeroU32);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewELoadLine {
+    pub brand: LoadBrand,
+    pub kind: LoadKind,
+    pub recipient: PhoneNumber,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ELoadLine {
+    pub id: ELoadLineId,
+    pub brand: LoadBrand,
+    pub kind: LoadKind,
+    pub recipient: PhoneNumber,
+    pub price: PriceCents,
+    pub status: LoadStatus,
+}
+
+impl ELoadLineId {
+    pub const FIRST: Self = Self(NonZeroU32::MIN);
+
+    pub const fn new(line_no: u32) -> Option<Self> {
+        match NonZeroU32::new(line_no) {
+            Some(n) => Some(Self(n)),
+            None => None,
+        }
+    }
+
+    pub const fn next(self) -> Option<Self> {
+        match self.0.checked_add(1) {
+            Some(n) => Some(Self(n)),
+            None => None,
+        }
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl fmt::Display for ELoadLineId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum SaleError {
@@ -50,6 +212,7 @@ fn status_name(status: &SaleStatus) -> &'static str {
 pub fn get_goods_line(sale: &Sale, id: ProductId) -> Option<&GoodsLine> {
     sale.goods.iter().find(|gl| gl.product_id == id)
 }
+
 pub fn is_closed(sale: &Sale) -> bool {
     matches!(
         sale.status,
@@ -115,7 +278,7 @@ pub fn add_goods(mut sale: Sale, line: GoodsLine) -> Result<Sale, SaleError> {
         return Err(SaleError::InvalidQty);
     }
 
-    // check if the new goods line being added  is already in the current Sale transaction
+    // check if the new goods line being added is already in the current Sale transaction
     // if so, merge the new and the existing
     // otherwise stores the new goods line
     if let Some(existing) = sale
@@ -213,6 +376,7 @@ pub fn resolve_load(
 
     Ok(sale)
 }
+
 fn validate_eload_line_id(sale: &Sale, id: ELoadLineId) -> Result<usize, SaleError> {
     let Some(pos) = sale.loads.iter().position(|line| line.id == id) else {
         return Err(SaleError::LoadNotFound(id));
@@ -286,7 +450,26 @@ pub fn cancel(mut sale: Sale, now: DateTime<Utc>) -> Result<Sale, SaleError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{LoadBrand, LoadKind, PhoneNumber, ProductId, SaleId};
+
+    #[test]
+    fn sale_filter_defaults_to_unfiltered_newest_first() {
+        let filter = SaleFilter::default();
+
+        assert_eq!(filter.statuses, None);
+        assert_eq!(filter.created_from, None);
+        assert_eq!(filter.created_to, None);
+        assert_eq!(filter.query, None);
+        assert_eq!(filter.sort_dir, SortDir::Desc);
+    }
+
+    #[test]
+    fn eload_line_id_rejects_zero_and_advances() {
+        assert_eq!(ELoadLineId::new(0), None);
+        assert_eq!(ELoadLineId::new(1), Some(ELoadLineId::FIRST));
+        assert_eq!(ELoadLineId::FIRST.get(), 1);
+        assert_eq!(ELoadLineId::FIRST.next(), ELoadLineId::new(2));
+        assert_eq!(ELoadLineId::new(u32::MAX).unwrap().next(), None);
+    }
 
     fn sample_sale(status: SaleStatus) -> Sale {
         Sale {
@@ -547,7 +730,10 @@ mod tests {
             set_goods_qty(paused.clone(), ProductId::new(1), 3),
             Err(SaleError::Paused)
         );
-        assert_eq!(remove_goods(paused, ProductId::new(1)), Err(SaleError::Paused));
+        assert_eq!(
+            remove_goods(paused, ProductId::new(1)),
+            Err(SaleError::Paused)
+        );
 
         let removed = remove_goods(updated, ProductId::new(1)).unwrap();
         assert!(removed.goods.is_empty());

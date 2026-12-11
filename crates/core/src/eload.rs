@@ -1,9 +1,157 @@
-use crate::logic::{self, pricing};
-use crate::model::{LoadBrand, MarkupRate, Network, NetworkMarkup, NewPromo, PriceCents, Promo};
+use std::fmt;
 use thiserror::Error;
+
+use crate::money::{MarkupRate, PriceCents, checked_apply_markup, checked_round_up_to_peso};
+use crate::text;
 
 // E-load markup is capped at 100.00% (10_000 bp), matching eload_markup CHECK.
 pub const MAX_MARKUP_BP: u32 = 10_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LoadBrand {
+    Smart,
+    Tnt,
+    Globe,
+    Tm,
+}
+
+impl LoadBrand {
+    pub const fn network(self) -> Network {
+        match self {
+            Self::Smart | Self::Tnt => Network::Smart,
+            Self::Globe | Self::Tm => Network::Globe,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Network {
+    Smart,
+    Globe,
+}
+
+impl Network {
+    pub const fn brands(self) -> [LoadBrand; 2] {
+        match self {
+            Self::Smart => [LoadBrand::Smart, LoadBrand::Tnt],
+            Self::Globe => [LoadBrand::Globe, LoadBrand::Tm],
+        }
+    }
+}
+
+// "09" + 9 digits. Built only by parse, which accepts "0917 123 4567",
+// "+639171234567" and "639171234567", and stores "09171234567".
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PhoneNumber(String);
+
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneParseError {
+    #[error("phone number must be a PH mobile number (09XXXXXXXXX)")]
+    InvalidFormat,
+}
+
+impl PhoneNumber {
+    pub fn parse(s: &str) -> Result<Self, PhoneParseError> {
+        let cleaned: String = s
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace() && *c != '-')
+            .collect();
+
+        let normalized = if let Some(rest) = cleaned.strip_prefix("+639") {
+            format!("09{rest}")
+        } else if let Some(rest) = cleaned.strip_prefix("639") {
+            format!("09{rest}")
+        } else {
+            cleaned
+        };
+
+        if normalized.len() == 11
+            && normalized.starts_with("09")
+            && normalized.bytes().all(|b| b.is_ascii_digit())
+        {
+            Ok(Self(normalized))
+        } else {
+            Err(PhoneParseError::InvalidFormat)
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PhoneNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PromoId(i64);
+
+impl PromoId {
+    pub const fn new(id: i64) -> Self {
+        Self(id)
+    }
+
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for PromoId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PromoStatus {
+    Active,
+    Inactive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPromo {
+    pub brand: LoadBrand,
+    pub code: String,
+    pub description: Option<String>,
+    pub load_amount: PriceCents,
+    pub status: PromoStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Promo {
+    pub id: PromoId,
+    pub brand: LoadBrand,
+    pub code: String,
+    pub description: Option<String>,
+    pub load_amount: PriceCents,
+    pub status: PromoStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromoFilter {
+    pub brand: Option<LoadBrand>,
+    pub status: Option<PromoStatus>,
+    pub query: Option<String>,
+}
+
+impl Default for PromoFilter {
+    fn default() -> Self {
+        Self {
+            brand: None,
+            status: Some(PromoStatus::Active),
+            query: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetworkMarkup {
+    pub network: Network,
+    pub markup: MarkupRate,
+}
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum ELoadError {
@@ -26,8 +174,8 @@ pub fn validate_markup(rate: MarkupRate) -> Result<MarkupRate, ELoadError> {
 }
 
 pub fn validate_new_promo(mut promo: NewPromo) -> Result<NewPromo, ELoadError> {
-    promo.code = logic::trim_required(promo.code, ELoadError::BlankPromoCode)?;
-    promo.description = logic::trim_optional(promo.description, ELoadError::BlankPromoDescription)?;
+    promo.code = text::trim_required(promo.code, ELoadError::BlankPromoCode)?;
+    promo.description = text::trim_optional(promo.description, ELoadError::BlankPromoDescription)?;
 
     if promo.load_amount == PriceCents::ZERO {
         return Err(ELoadError::ZeroLoadAmount);
@@ -56,25 +204,11 @@ pub fn validate_promo(promo: Promo) -> Result<Promo, ELoadError> {
 }
 
 pub fn markup_for_brand(markups: &[NetworkMarkup], brand: LoadBrand) -> MarkupRate {
-    let target = network_of(brand);
+    let target = brand.network();
     markups
         .iter()
         .find(|m| m.network == target)
         .map_or(MarkupRate::ZERO, |m| m.markup)
-}
-
-pub fn network_of(brand: LoadBrand) -> Network {
-    match brand {
-        LoadBrand::Smart | LoadBrand::Tnt => Network::Smart,
-        LoadBrand::Globe | LoadBrand::Tm => Network::Globe,
-    }
-}
-
-pub fn brands_of(network: Network) -> [LoadBrand; 2] {
-    match network {
-        Network::Smart => [LoadBrand::Smart, LoadBrand::Tnt],
-        Network::Globe => [LoadBrand::Globe, LoadBrand::Tm],
-    }
 }
 
 pub fn checked_load_price(rate: MarkupRate, load_amount: PriceCents) -> Option<PriceCents> {
@@ -82,8 +216,8 @@ pub fn checked_load_price(rate: MarkupRate, load_amount: PriceCents) -> Option<P
         return Some(load_amount);
     }
 
-    let marked_up = pricing::checked_apply_markup(load_amount, rate)?;
-    pricing::checked_round_up_to_peso(marked_up)
+    let marked_up = checked_apply_markup(load_amount, rate)?;
+    checked_round_up_to_peso(marked_up)
 }
 
 // Amount + markup, rounded up to the whole peso. 2% of ₱75.00 -> ₱77.00.
@@ -104,20 +238,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn phone_parse() {
+        assert_eq!(
+            PhoneNumber::parse("09171234567").unwrap().as_str(),
+            "09171234567"
+        );
+        assert_eq!(
+            PhoneNumber::parse("+639171234567").unwrap().as_str(),
+            "09171234567"
+        );
+        assert_eq!(
+            PhoneNumber::parse("639171234567").unwrap().as_str(),
+            "09171234567"
+        );
+        assert_eq!(
+            PhoneNumber::parse("0917 123 4567").unwrap().as_str(),
+            "09171234567"
+        );
+
+        assert_eq!(
+            PhoneNumber::parse("0917123"),
+            Err(PhoneParseError::InvalidFormat)
+        );
+        assert_eq!(
+            PhoneNumber::parse("08171234567"),
+            Err(PhoneParseError::InvalidFormat)
+        );
+        assert_eq!(
+            PhoneNumber::parse("0917123456a"),
+            Err(PhoneParseError::InvalidFormat)
+        );
+    }
+
+    #[test]
+    fn promo_filter_defaults_to_active_unfiltered() {
+        assert_eq!(
+            PromoFilter::default(),
+            PromoFilter {
+                brand: None,
+                status: Some(PromoStatus::Active),
+                query: None,
+            }
+        );
+    }
+
+    #[test]
     fn network_of_brands() {
-        assert_eq!(network_of(LoadBrand::Smart), Network::Smart);
-        assert_eq!(network_of(LoadBrand::Tnt), Network::Smart);
-        assert_eq!(network_of(LoadBrand::Globe), Network::Globe);
-        assert_eq!(network_of(LoadBrand::Tm), Network::Globe);
+        assert_eq!(LoadBrand::Smart.network(), Network::Smart);
+        assert_eq!(LoadBrand::Tnt.network(), Network::Smart);
+        assert_eq!(LoadBrand::Globe.network(), Network::Globe);
+        assert_eq!(LoadBrand::Tm.network(), Network::Globe);
     }
 
     #[test]
     fn brands_of_networks() {
-        assert_eq!(
-            brands_of(Network::Smart),
-            [LoadBrand::Smart, LoadBrand::Tnt]
-        );
-        assert_eq!(brands_of(Network::Globe), [LoadBrand::Globe, LoadBrand::Tm]);
+        assert_eq!(Network::Smart.brands(), [LoadBrand::Smart, LoadBrand::Tnt]);
+        assert_eq!(Network::Globe.brands(), [LoadBrand::Globe, LoadBrand::Tm]);
     }
 
     #[test]
@@ -182,7 +358,7 @@ mod tests {
             code: "  GO50 ".into(),
             description: Some(" 5GB all-access, 3 days\t".into()),
             load_amount: cents("50.00"),
-            status: crate::model::ProductStatus::Active,
+            status: PromoStatus::Active,
         }
     }
 
@@ -233,22 +409,20 @@ mod tests {
 
     #[test]
     fn validate_promo_preserves_id_and_rejects_invalid_fields() {
-        use crate::model::{ProductStatus, PromoId};
-
         let promo = Promo {
             id: PromoId::new(7),
             brand: LoadBrand::Smart,
             code: " GIGA50 ".into(),
             description: Some(" 2GB + unli texts ".into()),
             load_amount: cents("50.00"),
-            status: ProductStatus::Inactive,
+            status: PromoStatus::Inactive,
         };
 
         let valid = validate_promo(promo.clone()).unwrap();
         assert_eq!(valid.id, PromoId::new(7));
         assert_eq!(valid.code, "GIGA50");
         assert_eq!(valid.description.as_deref(), Some("2GB + unli texts"));
-        assert_eq!(valid.status, ProductStatus::Inactive);
+        assert_eq!(valid.status, PromoStatus::Inactive);
 
         assert_eq!(
             validate_promo(Promo {

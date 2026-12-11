@@ -1,13 +1,6 @@
-use core::error;
+use std::error;
 
-pub mod eload;
-pub mod pricing;
-pub mod product;
-pub mod refund;
-pub mod sale;
-pub mod stock;
-
-pub(super) fn trim_required<T: error::Error>(raw: String, err: T) -> Result<String, T> {
+pub(crate) fn trim_required<T: error::Error>(raw: String, err: T) -> Result<String, T> {
     let trimmed = raw.trim();
 
     if trimmed.is_empty() {
@@ -21,7 +14,7 @@ pub(super) fn trim_required<T: error::Error>(raw: String, err: T) -> Result<Stri
     }
 }
 
-pub(super) fn trim_optional<T: error::Error>(
+pub(crate) fn trim_optional<T: error::Error>(
     raw: Option<String>,
     err: T,
 ) -> Result<Option<String>, T> {

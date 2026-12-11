@@ -1,13 +1,16 @@
-pub mod checkout;
-pub mod read;
-pub mod write;
+mod checkout;
+mod read;
+mod write;
 
 use thiserror::Error;
 
 use crate::db::DbError;
-use crate::logic::sale::SaleError;
-use crate::logic::stock::StockError;
-use crate::model::{ProductId, PromoId, SaleId};
+use crate::eload::PromoId;
+use crate::product::ProductId;
+use crate::sale::{SaleError, SaleId};
+use crate::stock::StockError;
+
+pub(super) use read::load_sale;
 
 pub use checkout::complete_sale;
 pub use read::{get_sale, list_sales};
