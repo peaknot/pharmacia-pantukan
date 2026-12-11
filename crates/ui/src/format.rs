@@ -1,18 +1,18 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
-use pharmacia_core::decimal::DecimalParseErr;
-use pharmacia_core::logic::eload::{
-    ELoadError, checked_brand_load_price, load_price, validate_markup, validate_new_promo,
+use pharmacia_core::eload::{
+    ELoadError, LoadBrand, NetworkMarkup, NewPromo, PhoneNumber, Promo, PromoId, PromoStatus,
+    checked_brand_load_price, load_price, validate_markup, validate_new_promo,
 };
-use pharmacia_core::logic::product::validate_new_product;
-use pharmacia_core::logic::refund::try_compute_refund_total;
-use pharmacia_core::model::{
-    BatchId, Category, CategoryKind, Drug, ELoadLine, LoadBrand, LoadKind, LoadStatus, MarkupRate,
-    NetworkMarkup, NewProduct, NewPromo, PhoneNumber, PriceCents, Product, ProductId,
-    ProductStatus, ProductWithStock, Promo, PromoId, Refund, SaleStatus, SaleSummary,
-    SellableProduct, StockBatch,
+use pharmacia_core::money::{DecimalParseErr, MarkupRate, PriceCents};
+use pharmacia_core::product::{
+    Category, CategoryKind, Drug, NewProduct, Product, ProductId, ProductStatus, ProductWithStock,
+    SellableProduct, validate_new_product,
 };
+use pharmacia_core::refund::{Refund, try_compute_refund_total};
+use pharmacia_core::sale::{ELoadLine, LoadKind, LoadStatus, SaleStatus, SaleSummary};
+use pharmacia_core::stock::{BatchId, StockBatch};
 use slint::SharedString;
 
 use crate::{
@@ -79,6 +79,14 @@ pub fn filter_status_from_index(index: i32) -> Option<ProductStatus> {
     }
 }
 
+pub fn filter_promo_status_from_index(index: i32) -> Option<PromoStatus> {
+    match index {
+        0 => Some(PromoStatus::Active),
+        1 => Some(PromoStatus::Inactive),
+        _ => None,
+    }
+}
+
 pub fn form_category_index(category: &Category) -> i32 {
     match category {
         Category::Medicine(_) => 0,
@@ -93,6 +101,13 @@ pub fn form_status_index(status: ProductStatus) -> i32 {
     match status {
         ProductStatus::Active => 0,
         ProductStatus::Inactive => 1,
+    }
+}
+
+pub fn form_promo_status_index(status: PromoStatus) -> i32 {
+    match status {
+        PromoStatus::Active => 0,
+        PromoStatus::Inactive => 1,
     }
 }
 
@@ -309,7 +324,7 @@ impl PromoFormValues {
             code: promo.code.as_str().into(),
             description: promo.description.as_deref().unwrap_or_default().into(),
             load_amount: format_price_editable(promo.load_amount),
-            status_index: form_status_index(promo.status),
+            status_index: form_promo_status_index(promo.status),
         }
     }
 }
@@ -327,8 +342,8 @@ pub fn parse_promo_form(input: &PromoFormValues) -> Result<NewPromo, String> {
     }
 
     let status = match input.status_index {
-        0 => ProductStatus::Active,
-        1 => ProductStatus::Inactive,
+        0 => PromoStatus::Active,
+        1 => PromoStatus::Inactive,
         _ => return Err("Select a valid status.".to_owned()),
     };
 
@@ -369,7 +384,7 @@ pub fn parse_eload_markup_field(label: &str, raw: &str) -> Result<MarkupRate, St
 }
 
 pub fn to_eload_promo_row(promo: &Promo, markups: &[NetworkMarkup]) -> ELoadPromoRow {
-    let inactive = promo.status == ProductStatus::Inactive;
+    let inactive = promo.status == PromoStatus::Inactive;
     let price = checked_brand_load_price(markups, promo.brand, promo.load_amount)
         .map_or_else(|| "—".into(), |p| p.to_string().into());
     ELoadPromoRow {
@@ -657,7 +672,7 @@ pub fn to_completed_sale_row(summary: &SaleSummary) -> CompletedSaleRow {
     let (status_text, status_tone) = sale_refund_badge(summary.goods_total, summary.refunded);
 
     CompletedSaleRow {
-        title: slint::format!("Sale #{}", summary.id.0),
+        title: slint::format!("Sale #{}", summary.id),
         completed_at: format_timestamp_local(completed_at),
         summary: slint::format!(
             "{} · {}",
@@ -679,7 +694,7 @@ pub fn to_sale_detail_goods_row(
 ) -> SaleDetailGoodsRow {
     SaleDetailGoodsRow {
         name: product.map_or_else(
-            || slint::format!("Product #{}", product_id.0),
+            || slint::format!("Product #{product_id}"),
             |p| p.name.as_str().into(),
         ),
         subtitle: product.map(format_subtitle).unwrap_or_default(),
@@ -703,7 +718,7 @@ pub fn to_sale_detail_load_row(
         LoadKind::Regular { amount } => slint::format!("Regular {amount}"),
         LoadKind::Promo(promo_id) => match promos.get(&promo_id) {
             Some(promo) => slint::format!("Promo {}", promo.code),
-            None => slint::format!("Promo #{}", promo_id.0),
+            None => slint::format!("Promo #{promo_id}"),
         },
     };
 
@@ -751,7 +766,7 @@ pub fn to_sale_refund_history_row(
         .iter()
         .map(|line| {
             let name = products.get(&line.product_id).map_or_else(
-                || format!("Product #{}", line.product_id.0),
+                || format!("Product #{}", line.product_id),
                 |p| p.name.clone(),
             );
             format!("{name} × {}", line.qty)
@@ -804,7 +819,8 @@ fn pluralize(count: u32, noun: &str) -> String {
 #[cfg(test)]
 mod tests {
     use chrono::{DateTime, TimeZone, Utc};
-    use pharmacia_core::model::{Drug, MarkupRate, ProductId};
+    use pharmacia_core::money::MarkupRate;
+    use pharmacia_core::product::{Drug, ProductId};
 
     use super::*;
     use crate::BadgeTone;
@@ -992,7 +1008,7 @@ mod tests {
         let today = d(2026, 11, 27);
 
         let med = Product {
-            id: ProductId(1),
+            id: ProductId::new(1),
             name: "Paracetamol".into(),
             size: Some("10s".into()),
             markup: pct("35"),
@@ -1135,13 +1151,13 @@ mod tests {
 
     #[test]
     fn batch_rows_mark_next_fefo_expired_and_depleted() {
-        use pharmacia_core::model::BatchDiscard;
+        use pharmacia_core::stock::BatchDiscard;
 
         let today = d(2026, 11, 27);
         let batches = vec![
             StockBatch {
-                id: BatchId(1),
-                product_id: ProductId(1),
+                id: BatchId::new(1),
+                product_id: ProductId::new(1),
                 qty_received: 10,
                 qty_on_hand: 4,
                 total_cost: cents("70.00"),
@@ -1151,8 +1167,8 @@ mod tests {
                 discarded: None,
             },
             StockBatch {
-                id: BatchId(2),
-                product_id: ProductId(1),
+                id: BatchId::new(2),
+                product_id: ProductId::new(1),
                 qty_received: 20,
                 qty_on_hand: 12,
                 total_cost: cents("70.00"),
@@ -1162,8 +1178,8 @@ mod tests {
                 discarded: None,
             },
             StockBatch {
-                id: BatchId(3),
-                product_id: ProductId(1),
+                id: BatchId::new(3),
+                product_id: ProductId::new(1),
                 qty_received: 15,
                 qty_on_hand: 8,
                 total_cost: cents("54.00"),
@@ -1173,8 +1189,8 @@ mod tests {
                 discarded: None,
             },
             StockBatch {
-                id: BatchId(4),
-                product_id: ProductId(1),
+                id: BatchId::new(4),
+                product_id: ProductId::new(1),
                 qty_received: 10,
                 qty_on_hand: 0,
                 total_cost: cents("32.00"),
@@ -1184,8 +1200,8 @@ mod tests {
                 discarded: None,
             },
             StockBatch {
-                id: BatchId(5),
-                product_id: ProductId(1),
+                id: BatchId::new(5),
+                product_id: ProductId::new(1),
                 qty_received: 10,
                 qty_on_hand: 0,
                 total_cost: cents("70.00"),
@@ -1199,7 +1215,7 @@ mod tests {
             },
         ];
 
-        let rows = to_batch_rows(&batches, Some(BatchId(2)), today);
+        let rows = to_batch_rows(&batches, Some(BatchId::new(2)), today);
         assert_eq!(rows.len(), 5);
 
         assert_eq!(rows[0].tag_text, "EXPIRED");
@@ -1235,7 +1251,7 @@ mod tests {
     fn pos_product_row_handles_sellable_expired_only_and_unpriced() {
         let today = d(2026, 11, 27);
         let med = Product {
-            id: ProductId(1),
+            id: ProductId::new(1),
             name: "Paracetamol".into(),
             size: Some("10s".into()),
             markup: pct("35"),
@@ -1353,7 +1369,7 @@ mod tests {
 
     #[test]
     fn promo_form_roundtrip_validation_and_row_formatting() {
-        use pharmacia_core::model::PromoId;
+        use pharmacia_core::eload::Network;
 
         assert_eq!(load_brand_index(LoadBrand::Smart), 0);
         assert_eq!(load_brand_index(LoadBrand::Tnt), 1);
@@ -1367,12 +1383,12 @@ mod tests {
         assert_eq!(filter_load_brand_from_index(4), Some(LoadBrand::Tm));
 
         let promo = Promo {
-            id: PromoId(12),
+            id: PromoId::new(12),
             brand: LoadBrand::Tnt,
             code: "SURFSAYA20".into(),
             description: Some("200MB + unli calls".into()),
             load_amount: cents("20.00"),
-            status: ProductStatus::Active,
+            status: PromoStatus::Active,
         };
         let form = PromoFormValues::from_promo(&promo);
         assert_eq!(form.brand_index, 1);
@@ -1395,7 +1411,7 @@ mod tests {
                 code: "SURFSAYA20".into(),
                 description: Some("200MB + unli calls".into()),
                 load_amount: cents("20.00"),
-                status: ProductStatus::Active,
+                status: PromoStatus::Active,
             }
         );
 
@@ -1407,7 +1423,7 @@ mod tests {
         .unwrap();
         assert_eq!(no_desc.description, None);
         assert_eq!(no_desc.load_amount, cents("20.00"));
-        assert_eq!(no_desc.status, ProductStatus::Inactive);
+        assert_eq!(no_desc.status, PromoStatus::Inactive);
 
         assert_eq!(
             parse_promo_form(&PromoFormValues {
@@ -1425,7 +1441,7 @@ mod tests {
         );
 
         let markups = [NetworkMarkup {
-            network: pharmacia_core::model::Network::Smart,
+            network: Network::Smart,
             markup: pct("4"),
         }];
         let active_row = to_eload_promo_row(&promo, &markups);
@@ -1451,7 +1467,7 @@ mod tests {
         let inactive_row = to_eload_promo_row(
             &Promo {
                 description: None,
-                status: ProductStatus::Inactive,
+                status: PromoStatus::Inactive,
                 ..promo
             },
             &markups,
@@ -1504,9 +1520,10 @@ mod tests {
 #[cfg(test)]
 mod sales_tests {
     use chrono::TimeZone;
-    use pharmacia_core::model::{
-        ELoadLineId, LoadKind, MarkupRate, PromoId, RefundId, RefundLine, SaleId,
-    };
+    use pharmacia_core::eload::PromoId;
+    use pharmacia_core::money::MarkupRate;
+    use pharmacia_core::refund::{RefundId, RefundLine};
+    use pharmacia_core::sale::{ELoadLineId, LoadKind, SaleId};
 
     use super::*;
 
@@ -1520,7 +1537,7 @@ mod sales_tests {
 
     fn product(id: i64, name: &str) -> Product {
         Product {
-            id: ProductId(id),
+            id: ProductId::new(id),
             name: name.into(),
             category: Category::Medicine(Drug {
                 brand_name: Some("Biogesic".into()),
@@ -1535,7 +1552,7 @@ mod sales_tests {
 
     fn summary(goods: &str, total: &str, refunded: &str, goods_lines: u32, load_lines: u32) -> SaleSummary {
         SaleSummary {
-            id: SaleId(14),
+            id: SaleId::new(14),
             created_at: ts(3, 10, 0),
             status: SaleStatus::Completed {
                 completed_at: ts(3, 10, 42),
@@ -1612,28 +1629,28 @@ mod sales_tests {
     fn detail_goods_load_and_refund_history_rows_format_counts_totals_and_fallbacks() {
         let para = product(1, "Paracetamol");
 
-        let known = to_sale_detail_goods_row(Some(&para), ProductId(1), 5, cents("5.00"), 0);
+        let known = to_sale_detail_goods_row(Some(&para), ProductId::new(1), 5, cents("5.00"), 0);
         assert_eq!(known.name.as_str(), "Paracetamol");
         assert_eq!(known.subtitle.as_str(), "Biogesic · 500 mg · 10s");
         assert_eq!(known.qty_price.as_str(), "5 × ₱5.00");
         assert_eq!(known.line_total.as_str(), "₱25.00");
         assert_eq!(known.refunded_pill.as_str(), "");
 
-        let missing = to_sale_detail_goods_row(None, ProductId(9), 5, cents("5.00"), 2);
+        let missing = to_sale_detail_goods_row(None, ProductId::new(9), 5, cents("5.00"), 2);
         assert_eq!(missing.name.as_str(), "Product #9");
         assert_eq!(missing.subtitle.as_str(), "");
         assert_eq!(missing.refunded_pill.as_str(), "Refunded 2 of 5");
 
         let mut promos: HashMap<PromoId, Promo> = HashMap::new();
         promos.insert(
-            PromoId(7),
+            PromoId::new(7),
             Promo {
-                id: PromoId(7),
+                id: PromoId::new(7),
                 brand: LoadBrand::Smart,
                 code: "GIGA50".into(),
                 description: None,
                 load_amount: cents("50.00"),
-                status: ProductStatus::Active,
+                status: PromoStatus::Active,
             },
         );
         let phone = PhoneNumber::parse("09181234567").unwrap();
@@ -1642,7 +1659,7 @@ mod sales_tests {
             &ELoadLine {
                 id: ELoadLineId::FIRST,
                 brand: LoadBrand::Smart,
-                kind: LoadKind::Promo(PromoId(7)),
+                kind: LoadKind::Promo(PromoId::new(7)),
                 recipient: phone.clone(),
                 price: cents("53.00"),
                 status: LoadStatus::Sent {
@@ -1682,7 +1699,7 @@ mod sales_tests {
             &ELoadLine {
                 id: ELoadLineId::FIRST,
                 brand: LoadBrand::Tnt,
-                kind: LoadKind::Promo(PromoId(99)),
+                kind: LoadKind::Promo(PromoId::new(99)),
                 recipient: phone,
                 price: cents("22.00"),
                 status: LoadStatus::Failed { at: ts(3, 10, 31) },
@@ -1695,22 +1712,22 @@ mod sales_tests {
         assert_eq!(failed.status_tone, BadgeTone::Muted);
 
         let mut products: HashMap<ProductId, Product> = HashMap::new();
-        products.insert(ProductId(1), para);
-        products.insert(ProductId(2), product(2, "SkyFlakes"));
+        products.insert(ProductId::new(1), para);
+        products.insert(ProductId::new(2), product(2, "SkyFlakes"));
         let history = to_sale_refund_history_row(
             &Refund {
-                id: RefundId(3),
-                sale_id: SaleId(14),
+                id: RefundId::new(3),
+                sale_id: SaleId::new(14),
                 created_at: ts(3, 11, 20),
                 reason: "Bought wrong strength".into(),
                 lines: vec![
                     RefundLine {
-                        product_id: ProductId(1),
+                        product_id: ProductId::new(1),
                         qty: 2,
                         unit_price: cents("5.00"),
                     },
                     RefundLine {
-                        product_id: ProductId(2),
+                        product_id: ProductId::new(2),
                         qty: 1,
                         unit_price: cents("10.00"),
                     },

@@ -4,22 +4,24 @@ use std::rc::Rc;
 
 use chrono::{DateTime, Utc};
 use pharmacia_core::db::DbError;
-use pharmacia_core::db::operations::eload::{list_markups, list_promos};
-use pharmacia_core::db::operations::product::{
-    get_product, list_product_batches, list_sellable_products,
-};
-use pharmacia_core::db::operations::sale::{
+use pharmacia_core::db::eload::{list_markups, list_promos};
+use pharmacia_core::db::product::{get_product, list_sellable_products};
+use pharmacia_core::db::sale::{
     self, add_goods, add_load, cancel_sale, complete_sale, create_sale, get_sale, list_sales,
     pause_sale, remove_goods, remove_load, resolve_load, resume_sale, set_goods_qty,
 };
-use pharmacia_core::logic;
-use pharmacia_core::logic::eload::checked_brand_load_price;
-use pharmacia_core::logic::stock::{expired_qty, next_sellable_expiry, sellable_qty};
-use pharmacia_core::model::{
-    LoadKind, LoadOutcome, LoadStatus, NetworkMarkup, NewELoadLine, PriceCents, ProductId,
-    ProductStatus, Promo, PromoFilter, PromoId, Sale, SaleFilter, SaleId, SaleStatus,
-    SaleStatusKind, SaleSummary, SellableProduct,
+use pharmacia_core::db::stock::list_product_batches;
+use pharmacia_core::eload::{
+    NetworkMarkup, Promo, PromoFilter, PromoId, PromoStatus, checked_brand_load_price,
 };
+use pharmacia_core::money::PriceCents;
+use pharmacia_core::product::{ProductId, ProductStatus, SellableProduct};
+use pharmacia_core::sale::{
+    ELoadLineId, LoadKind, LoadOutcome, LoadStatus, NewELoadLine, Sale, SaleFilter, SaleId,
+    SaleStatus, SaleStatusKind, SaleSummary, has_pending_loads, has_sent_loads, is_closed,
+    is_empty_for_completion, try_compute_total,
+};
+use pharmacia_core::stock::{expired_qty, next_sellable_expiry, sellable_qty};
 use rusqlite::Connection;
 use slint::SharedString;
 
@@ -487,7 +489,7 @@ impl PosController {
                 SaleStatus::Paused => resume_sale(&mut conn, summary.id).map_err(|e| e.to_string())?,
                 SaleStatus::OnGoing => get_sale(&conn, summary.id)
                     .map_err(|e| e.to_string())?
-                    .ok_or_else(|| format!("sale {} not found", summary.id.0))?,
+                    .ok_or_else(|| format!("sale {} not found", summary.id))?,
                 _ => return Err("Only ongoing or paused sales can be resumed.".to_owned()),
             }
         };
@@ -516,7 +518,7 @@ impl PosController {
             .current_sale
             .as_ref()
             .ok_or_else(|| "Add at least one product or e-load first.".to_owned())?;
-        let total = logic::sale::try_compute_total(sale)
+        let total = try_compute_total(sale)
             .ok_or_else(|| "Sale total exceeds maximum supported amount.".to_owned())?;
 
         let change = match evaluate_cash(total, &self.cash_input) {
@@ -538,8 +540,8 @@ impl PosController {
         self.refresh().map_err(|e| e.to_string())?;
 
         let banner = match change {
-            Some(c) => slint::format!("Completed Sale #{} ({total}, change {c})", completed.id.0),
-            None => slint::format!("Completed Sale #{} ({total})", completed.id.0),
+            Some(c) => slint::format!("Completed Sale #{} ({total}, change {c})", completed.id),
+            None => slint::format!("Completed Sale #{} ({total})", completed.id),
         };
         Ok(banner)
     }
@@ -556,7 +558,7 @@ impl PosController {
         let has_active_sale = sale.is_some();
         let is_paused = sale.is_some_and(|s| s.status == SaleStatus::Paused);
         let sale_label = match sale {
-            Some(s) => slint::format!("Sale #{}", s.id.0),
+            Some(s) => slint::format!("Sale #{}", s.id),
             None => "New Sale".into(),
         };
         let (sale_status_text, sale_status_tone) = match sale.map(|s| s.status) {
@@ -581,7 +583,7 @@ impl PosController {
                                     && line.qty < item.sellable_on_hand,
                             ),
                             None => (
-                                slint::format!("Product #{}", line.product_id.0),
+                                slint::format!("Product #{}", line.product_id),
                                 SharedString::new(),
                                 false,
                             ),
@@ -636,7 +638,7 @@ impl PosController {
             .unwrap_or_default();
 
         let total = sale
-            .and_then(logic::sale::try_compute_total)
+            .and_then(try_compute_total)
             .unwrap_or(PriceCents::ZERO);
         let cash_eval = evaluate_cash(total, &self.cash_input);
         let (change_text, change_tone, cash_ok) = match &cash_eval {
@@ -649,7 +651,7 @@ impl PosController {
         let has_lines = sale.is_some_and(|s| !s.goods.is_empty() || !s.loads.is_empty());
         let can_hold = sale.is_some_and(|s| s.status == SaleStatus::OnGoing && has_lines);
         let can_cancel =
-            sale.is_some_and(|s| !logic::sale::is_closed(s) && !logic::sale::has_sent_loads(s));
+            sale.is_some_and(|s| !is_closed(s) && !has_sent_loads(s));
 
         let (can_complete, checkout_hint) = match sale {
             None => (false, SharedString::new()),
@@ -657,10 +659,10 @@ impl PosController {
             Some(s) if s.status == SaleStatus::Paused => {
                 (false, "Resume paused sale before completing.".into())
             }
-            Some(s) if logic::sale::has_pending_loads(s) => {
+            Some(s) if has_pending_loads(s) => {
                 (false, "Resolve pending e-loads before completing.".into())
             }
-            Some(s) if logic::sale::is_empty_for_completion(s) => (
+            Some(s) if is_empty_for_completion(s) => (
                 false,
                 "Add a product or a sent e-load before completing.".into(),
             ),
@@ -697,7 +699,7 @@ impl PosController {
                     _ => ("Open".into(), BadgeTone::Neutral),
                 };
                 HeldSaleRow {
-                    title: slint::format!("Sale #{}", summary.id.0),
+                    title: slint::format!("Sale #{}", summary.id),
                     summary: slint::format!(
                         "{} goods · {} loads",
                         summary.goods_lines,
@@ -783,7 +785,7 @@ impl PosController {
         Ok((sale.id, line.product_id, line.qty))
     }
 
-    fn load_line_target(&self, row: usize) -> Result<(SaleId, pharmacia_core::model::ELoadLineId), String> {
+    fn load_line_target(&self, row: usize) -> Result<(SaleId, ELoadLineId), String> {
         let sale = self
             .current_sale
             .as_ref()
@@ -828,14 +830,14 @@ impl PosController {
         let mut promos: Vec<Promo> = self
             .all_promos
             .values()
-            .filter(|p| p.status == ProductStatus::Active && p.brand == brand)
+            .filter(|p| p.status == PromoStatus::Active && p.brand == brand)
             .cloned()
             .collect();
         promos.sort_by(|a, b| {
             a.code
                 .to_ascii_lowercase()
                 .cmp(&b.code.to_ascii_lowercase())
-                .then_with(|| a.id.0.cmp(&b.id.0))
+                .then_with(|| a.id.get().cmp(&b.id.get()))
         });
         self.brand_promos = promos;
     }
@@ -845,7 +847,7 @@ impl PosController {
             LoadKind::Regular { amount } => slint::format!("Regular {amount}"),
             LoadKind::Promo(promo_id) => match self.all_promos.get(&promo_id) {
                 Some(promo) => slint::format!("Promo {}", promo.code),
-                None => slint::format!("Promo #{}", promo_id.0),
+                None => slint::format!("Promo #{promo_id}"),
             },
         }
     }
@@ -855,14 +857,14 @@ impl PosController {
 mod tests {
     use chrono::TimeZone;
     use pharmacia_core::db::open_in_memory;
-    use pharmacia_core::db::operations::product::{
-        create_product, get_product, receive_stock_batch, update_product,
-    };
-    use pharmacia_core::db::operations::sale::{add_load, create_sale, pause_sale, resolve_load};
-    use pharmacia_core::model::{
-        Category, LoadBrand, LoadKind, LoadOutcome, MarkupRate, NewELoadLine, NewProduct,
-        NewStockBatch, PhoneNumber, PriceCents, Product, ProductStatus,
-    };
+    use pharmacia_core::db::product::{create_product, get_product, update_product};
+    use pharmacia_core::db::sale::{add_load, create_sale, pause_sale, resolve_load};
+    use pharmacia_core::db::stock::receive_stock_batch;
+    use pharmacia_core::eload::{LoadBrand, PhoneNumber};
+    use pharmacia_core::money::{MarkupRate, PriceCents};
+    use pharmacia_core::product::{Category, NewProduct, Product, ProductStatus};
+    use pharmacia_core::sale::{LoadKind, LoadOutcome, NewELoadLine};
+    use pharmacia_core::stock::NewStockBatch;
 
     use super::*;
     use crate::demo::seed_demo_if_empty;

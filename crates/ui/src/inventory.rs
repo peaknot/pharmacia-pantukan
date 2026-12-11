@@ -2,15 +2,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
+use pharmacia_core::SortDir;
 use pharmacia_core::db::DbError;
-use pharmacia_core::db::operations::product::{
-    self, get_product, list_product_batches, list_products,
+use pharmacia_core::db::product::{self, get_product, list_products};
+use pharmacia_core::db::stock::{discard_expired_batch, list_product_batches, receive_stock_batch};
+use pharmacia_core::product::{
+    ExpiryFilter, Product, ProductFilter, ProductId, ProductSortBy, ProductWithStock,
 };
-use pharmacia_core::logic::stock::next_fefo_batch_id;
-use pharmacia_core::model::{
-    BatchId, ExpiryFilter, NewStockBatch, Product, ProductFilter, ProductId, ProductSortBy,
-    ProductWithStock, SortDir, StockBatch,
-};
+use pharmacia_core::stock::{BatchId, NewStockBatch, StockBatch, next_fefo_batch_id};
 use rusqlite::Connection;
 use slint::SharedString;
 
@@ -281,7 +280,7 @@ impl InventoryController {
             format::parse_batch_form(qty_raw, cost_raw, expiry_raw)?;
         let batch = {
             let mut conn = self.conn.borrow_mut();
-            product::receive_stock_batch(
+            receive_stock_batch(
                 &mut conn,
                 NewStockBatch {
                     product_id,
@@ -334,7 +333,7 @@ impl InventoryController {
         let today = now.date_naive();
         let discarded = {
             let mut conn = self.conn.borrow_mut();
-            product::discard_expired_batch(&mut conn, batch_id, now, today)
+            discard_expired_batch(&mut conn, batch_id, now, today)
                 .map_err(|e| e.to_string())?
         };
         self.refresh().map_err(|e| e.to_string())?;
@@ -440,10 +439,11 @@ fn add_days(date: NaiveDate, days: u64) -> NaiveDate {
 mod tests {
     use chrono::TimeZone;
     use pharmacia_core::db::open_in_memory;
-    use pharmacia_core::db::operations::product::{create_product, receive_stock_batch};
-    use pharmacia_core::model::{
-        Category, Drug, MarkupRate, NewProduct, NewStockBatch, PriceCents, ProductStatus,
-    };
+    use pharmacia_core::db::product::create_product;
+    use pharmacia_core::db::stock::receive_stock_batch;
+    use pharmacia_core::money::{MarkupRate, PriceCents};
+    use pharmacia_core::product::{Category, Drug, NewProduct, ProductStatus};
+    use pharmacia_core::stock::NewStockBatch;
 
     use super::*;
     use crate::demo::seed_demo_if_empty;

@@ -2,20 +2,18 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use pharmacia_core::db::DbError;
-use pharmacia_core::db::operations::eload::{
-    self, ELoadOpError, list_markups, list_promos, set_markup,
+use pharmacia_core::db::eload::{self, ELoadOpError, list_markups, list_promos, set_markup};
+use pharmacia_core::eload::{
+    Network, NetworkMarkup, Promo, PromoFilter, PromoId, checked_brand_load_price,
 };
-use pharmacia_core::logic::eload::checked_brand_load_price;
-use pharmacia_core::model::{
-    MarkupRate, Network, NetworkMarkup, PriceCents, Promo, PromoFilter, PromoId,
-};
+use pharmacia_core::money::{MarkupRate, PriceCents};
 use rusqlite::Connection;
 use slint::SharedString;
 
 use crate::ELoadPromoRow;
 use crate::SharedConn;
 use crate::format::{
-    PromoFormValues, filter_load_brand_from_index, filter_status_from_index,
+    PromoFormValues, filter_load_brand_from_index, filter_promo_status_from_index,
     format_eload_markup_sample, format_markup_editable, load_brand_from_index, load_brand_label,
     parse_eload_markup_field, parse_promo_form, to_eload_promo_row,
 };
@@ -98,7 +96,7 @@ impl ELoadController {
         let trimmed = self.query.trim();
         let filter = PromoFilter {
             brand: filter_load_brand_from_index(self.brand_index),
-            status: filter_status_from_index(self.status_index),
+            status: filter_promo_status_from_index(self.status_index),
             query: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
         };
 
@@ -252,7 +250,7 @@ fn format_eload_op_error(err: &ELoadOpError) -> String {
 mod tests {
     use chrono::{DateTime, TimeZone, Utc};
     use pharmacia_core::db::open_in_memory;
-    use pharmacia_core::model::{LoadBrand, ProductStatus};
+    use pharmacia_core::eload::{LoadBrand, PromoStatus};
 
     use super::*;
     use crate::demo::seed_demo_if_empty;
@@ -376,7 +374,7 @@ mod tests {
             .unwrap();
         assert_eq!(updated.id, tnt_promo.id);
         assert_eq!(updated.description, None);
-        assert_eq!(updated.status, ProductStatus::Inactive);
+        assert_eq!(updated.status, PromoStatus::Inactive);
         assert_eq!(ctrl.snapshot().promos.len(), 1);
     }
 

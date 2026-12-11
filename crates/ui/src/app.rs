@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use pharmacia_core::db::DbError;
-use pharmacia_core::model::Network;
+use pharmacia_core::eload::Network;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 
 use crate::eload::ELoadController;

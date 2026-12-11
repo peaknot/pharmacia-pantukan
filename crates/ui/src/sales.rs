@@ -3,18 +3,20 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use pharmacia_core::SortDir;
 use pharmacia_core::db::DbError;
-use pharmacia_core::db::operations::eload::list_promos;
-use pharmacia_core::db::operations::get::get_product;
-use pharmacia_core::db::operations::refund::{RefundOpError, create_refund, list_refunds_for_sale};
-use pharmacia_core::db::operations::sale::{get_sale, list_sales};
-use pharmacia_core::logic::refund::{
-    RefundError, is_within_refund_window, refunded_qty_by_product, try_compute_refund_total,
+use pharmacia_core::db::eload::list_promos;
+use pharmacia_core::db::product::get_product;
+use pharmacia_core::db::refund::{RefundOpError, create_refund, list_refunds_for_sale};
+use pharmacia_core::db::sale::{get_sale, list_sales};
+use pharmacia_core::eload::{Promo, PromoFilter, PromoId};
+use pharmacia_core::money::PriceCents;
+use pharmacia_core::product::{Product, ProductId};
+use pharmacia_core::refund::{
+    NewRefund, NewRefundLine, Refund, RefundError, RefundLine, is_within_refund_window,
+    refunded_qty_by_product, try_compute_refund_total,
 };
-use pharmacia_core::model::{
-    NewRefund, NewRefundLine, PriceCents, Product, ProductId, Promo, PromoFilter, PromoId, Refund,
-    RefundLine, Sale, SaleFilter, SaleId, SaleStatus, SaleStatusKind, SaleSummary, SortDir,
-};
+use pharmacia_core::sale::{Sale, SaleFilter, SaleId, SaleStatus, SaleStatusKind, SaleSummary};
 use rusqlite::Connection;
 use slint::SharedString;
 
@@ -179,7 +181,7 @@ impl SalesController {
             let name = self
                 .products_cache
                 .get(&line.product_id)
-                .map_or_else(|| format!("Product #{}", line.product_id.0), |p| p.name.clone());
+                .map_or_else(|| format!("Product #{}", line.product_id), |p| p.name.clone());
             items.push(DraftItem {
                 product_id: line.product_id,
                 name,
@@ -312,7 +314,7 @@ impl SalesController {
         let refund_total = try_compute_refund_total(&created.lines).unwrap_or(PriceCents::ZERO);
         self.draft_items.clear();
         self.refresh().map_err(|e| e.to_string())?;
-        Ok(slint::format!("Refunded {refund_total} for Sale #{}", sale_id.0))
+        Ok(slint::format!("Refunded {refund_total} for Sale #{sale_id}"))
     }
 
     pub fn snapshot(&self) -> SalesSnapshot {
@@ -348,7 +350,7 @@ impl SalesController {
                 let block_reason = refund_block_reason(sale, &self.selected_refunds, now);
                 let detail = SelectedSaleDetail {
                     has_selection: true,
-                    title: slint::format!("Sale #{}", sale.id.0),
+                    title: slint::format!("Sale #{}", sale.id),
                     completed_at,
                     status_text: status_text.into(),
                     status_tone,
@@ -553,14 +555,16 @@ mod tests {
 
     use chrono::{DateTime, TimeDelta, TimeZone, Utc};
     use pharmacia_core::db::open_in_memory;
-    use pharmacia_core::db::operations::product::{create_product, receive_stock_batch};
-    use pharmacia_core::db::operations::sale::{
+    use pharmacia_core::db::product::create_product;
+    use pharmacia_core::db::sale::{
         add_goods, add_load, complete_sale, create_sale, resolve_load,
     };
-    use pharmacia_core::model::{
-        Category, Drug, ELoadLineId, LoadBrand, LoadKind, LoadOutcome, MarkupRate, NewELoadLine,
-        NewProduct, NewStockBatch, PhoneNumber, PriceCents, ProductStatus,
-    };
+    use pharmacia_core::db::stock::receive_stock_batch;
+    use pharmacia_core::eload::{LoadBrand, PhoneNumber};
+    use pharmacia_core::money::{MarkupRate, PriceCents};
+    use pharmacia_core::product::{Category, Drug, NewProduct, ProductStatus};
+    use pharmacia_core::sale::{ELoadLineId, LoadKind, LoadOutcome, NewELoadLine};
+    use pharmacia_core::stock::NewStockBatch;
     use rusqlite::Connection;
 
     use super::*;
@@ -685,8 +689,8 @@ mod tests {
         assert_eq!(
             snap.sales.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
             vec![
-                format!("Sale #{}", s_today.id.0),
-                format!("Sale #{}", s_yday.id.0),
+                format!("Sale #{}", s_today.id),
+                format!("Sale #{}", s_yday.id),
             ]
         );
 
@@ -696,7 +700,7 @@ mod tests {
         assert!(snap.has_active_filters);
         assert_eq!(
             snap.sales.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
-            vec![format!("Sale #{}", s_today.id.0)]
+            vec![format!("Sale #{}", s_today.id)]
         );
 
         // All (index 2) -> all 3, select yesterday's sale and verify search preserves selection when visible
@@ -705,16 +709,16 @@ mod tests {
         ctrl.select_row(1).unwrap();
         assert_eq!(
             ctrl.snapshot().detail.title.as_str(),
-            format!("Sale #{}", s_yday.id.0)
+            format!("Sale #{}", s_yday.id)
         );
 
-        ctrl.set_query(&format!("#{}", s_yday.id.0)).unwrap();
+        ctrl.set_query(&format!("#{}", s_yday.id)).unwrap();
         let snap = ctrl.snapshot();
         assert_eq!(snap.sales.len(), 1);
         assert_eq!(snap.selected_row, 0);
         assert_eq!(
             snap.detail.title.as_str(),
-            format!("Sale #{}", s_yday.id.0)
+            format!("Sale #{}", s_yday.id)
         );
 
         ctrl.set_query("Biogesic").unwrap();
@@ -722,8 +726,8 @@ mod tests {
         assert_eq!(
             snap.sales.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
             vec![
-                format!("Sale #{}", s_today.id.0),
-                format!("Sale #{}", s_old.id.0),
+                format!("Sale #{}", s_today.id),
+                format!("Sale #{}", s_old.id),
             ]
         );
 
@@ -901,7 +905,7 @@ mod tests {
         let banner = sales_ctrl.submit_refund("Bought wrong strength").unwrap();
         assert_eq!(
             banner.as_str(),
-            format!("Refunded ₱10.00 for Sale #{}", sale.id.0)
+            format!("Refunded ₱10.00 for Sale #{}", sale.id)
         );
 
         let snap_after_r1 = sales_ctrl.snapshot();

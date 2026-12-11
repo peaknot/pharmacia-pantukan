@@ -1,13 +1,12 @@
 use chrono::{DateTime, Days, Duration, NaiveDate, Utc};
 use pharmacia_core::db::DbError;
-use pharmacia_core::db::operations::eload::{ELoadOpError, create_promo, set_markup};
-use pharmacia_core::db::operations::product::{
-    ProductOpError, create_product, receive_stock_batch,
-};
-use pharmacia_core::model::{
-    Category, Drug, LoadBrand, MarkupRate, Network, NewProduct, NewPromo, NewStockBatch,
-    PriceCents, ProductId, ProductStatus,
-};
+use pharmacia_core::db::eload::{ELoadOpError, create_promo, set_markup};
+use pharmacia_core::db::product::{ProductOpError, create_product};
+use pharmacia_core::db::stock::{StockOpError, receive_stock_batch};
+use pharmacia_core::eload::{LoadBrand, Network, NewPromo, PromoStatus};
+use pharmacia_core::money::{MarkupRate, PriceCents};
+use pharmacia_core::product::{Category, Drug, NewProduct, ProductId, ProductStatus};
+use pharmacia_core::stock::NewStockBatch;
 use rusqlite::{Connection, params};
 use thiserror::Error;
 
@@ -15,6 +14,8 @@ use thiserror::Error;
 pub enum DemoError {
     #[error(transparent)]
     Product(#[from] ProductOpError),
+    #[error(transparent)]
+    Stock(#[from] StockOpError),
     #[error(transparent)]
     ELoad(#[from] ELoadOpError),
     #[error(transparent)]
@@ -48,35 +49,35 @@ fn seed_eload_if_empty(conn: &mut Connection) -> Result<bool, DemoError> {
             "GIGA50",
             Some("2GB + unli all-net texts, 3 days"),
             "50.00",
-            ProductStatus::Active,
+            PromoStatus::Active,
         ),
         (
             LoadBrand::Tnt,
             "SURFSAYA20",
             Some("200MB + unli TNT/Smart calls, 3 days"),
             "20.00",
-            ProductStatus::Active,
+            PromoStatus::Active,
         ),
         (
             LoadBrand::Globe,
             "GO50",
             Some("5GB all-access data, 3 days"),
             "50.00",
-            ProductStatus::Active,
+            PromoStatus::Active,
         ),
         (
             LoadBrand::Tm,
             "EZ50",
             Some("2GB + unli texts, 3 days"),
             "50.00",
-            ProductStatus::Active,
+            PromoStatus::Active,
         ),
         (
             LoadBrand::Globe,
             "GO90_OLD",
             Some("Retired promo"),
             "90.00",
-            ProductStatus::Inactive,
+            PromoStatus::Inactive,
         ),
     ];
 
@@ -99,7 +100,7 @@ fn seed_eload_if_empty(conn: &mut Connection) -> Result<bool, DemoError> {
 fn seed_products_if_empty(
     conn: &mut Connection,
     now: DateTime<Utc>,
-) -> Result<bool, ProductOpError> {
+) -> Result<bool, DemoError> {
     let existing: i64 = conn.query_row("SELECT COUNT(*) FROM product", [], |row| row.get(0))?;
     if existing > 0 {
         return Ok(false);
@@ -301,7 +302,7 @@ fn add_batch(
     total_cost: &str,
     expiry: Option<NaiveDate>,
     received_at: DateTime<Utc>,
-) -> Result<(), ProductOpError> {
+) -> Result<(), StockOpError> {
     let batch = receive_stock_batch(
         conn,
         NewStockBatch {
@@ -325,10 +326,11 @@ fn add_batch(
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
+    use pharmacia_core::db::eload::{list_markups, list_promos};
     use pharmacia_core::db::open_in_memory;
-    use pharmacia_core::db::operations::eload::{list_markups, list_promos};
-    use pharmacia_core::db::operations::list::list_products;
-    use pharmacia_core::model::{NetworkMarkup, ProductFilter, PromoFilter};
+    use pharmacia_core::db::product::list_products;
+    use pharmacia_core::eload::{NetworkMarkup, PromoFilter};
+    use pharmacia_core::product::ProductFilter;
 
     use super::*;
 
@@ -405,7 +407,7 @@ mod tests {
         let inactive_promos = list_promos(
             &conn,
             &PromoFilter {
-                status: Some(ProductStatus::Inactive),
+                status: Some(PromoStatus::Inactive),
                 ..Default::default()
             },
         )
