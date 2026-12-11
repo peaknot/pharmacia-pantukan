@@ -10,6 +10,8 @@ use pharmacia_core::stock::NewStockBatch;
 use rusqlite::{Connection, params};
 use thiserror::Error;
 
+use crate::time::Clock;
+
 #[derive(Debug, Error)]
 pub enum DemoError {
     #[error(transparent)]
@@ -28,7 +30,24 @@ pub fn seed_demo_if_empty(
     conn: &mut Connection,
     now: DateTime<Utc>,
 ) -> Result<bool, DemoError> {
-    let seeded_products = seed_products_if_empty(conn, now)?;
+    seed_demo_if_empty_at(conn, now, now.date_naive())
+}
+
+pub fn seed_demo_if_empty_with_clock(
+    conn: &mut Connection,
+    clock: Clock,
+) -> Result<bool, DemoError> {
+    let now = clock.now_utc();
+    let today = clock.tz().date(now);
+    seed_demo_if_empty_at(conn, now, today)
+}
+
+fn seed_demo_if_empty_at(
+    conn: &mut Connection,
+    now: DateTime<Utc>,
+    today: NaiveDate,
+) -> Result<bool, DemoError> {
+    let seeded_products = seed_products_if_empty(conn, now, today)?;
     let seeded_eload = seed_eload_if_empty(conn)?;
     Ok(seeded_products || seeded_eload)
 }
@@ -100,13 +119,12 @@ fn seed_eload_if_empty(conn: &mut Connection) -> Result<bool, DemoError> {
 fn seed_products_if_empty(
     conn: &mut Connection,
     now: DateTime<Utc>,
+    today: NaiveDate,
 ) -> Result<bool, DemoError> {
     let existing: i64 = conn.query_row("SELECT COUNT(*) FROM product", [], |row| row.get(0))?;
     if existing > 0 {
         return Ok(false);
     }
-
-    let today = now.date_naive();
 
     let paracetamol = create_product(
         conn,
@@ -414,5 +432,27 @@ mod tests {
         .unwrap();
         assert_eq!(inactive_promos.len(), 1);
         assert_eq!(inactive_promos[0].code, "GO90_OLD");
+    }
+
+    #[test]
+    fn seed_demo_with_clock_anchors_batch_expiries_to_local_date() {
+        fn now_0730_ph() -> DateTime<Utc> {
+            Utc.with_ymd_and_hms(2026, 12, 11, 23, 30, 0).unwrap()
+        }
+
+        let tz = crate::time::LocalTz::fixed_east_opt(8 * 3600).unwrap();
+        let mut conn = open_in_memory().unwrap();
+        assert!(seed_demo_if_empty_with_clock(&mut conn, Clock::with_tz(now_0730_ph, tz)).unwrap());
+
+        let local_today = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        let products = list_products(&conn, &ProductFilter::default(), local_today).unwrap();
+        let paracetamol = products
+            .iter()
+            .find(|p| p.product.name == "Paracetamol")
+            .unwrap();
+        assert_eq!(
+            paracetamol.next_expiry,
+            Some(NaiveDate::from_ymd_opt(2026, 12, 22).unwrap())
+        );
     }
 }

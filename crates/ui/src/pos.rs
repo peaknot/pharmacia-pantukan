@@ -31,6 +31,7 @@ use crate::format::{
     load_brand_from_index, load_brand_label, parse_promo_phone, parse_regular_load_form,
     to_pos_product_row,
 };
+use crate::time::Clock;
 use crate::{
     BadgeTone, CartGoodsRow, CartLoadRow, HeldSaleRow, PosProductRow, PromoOptionRow,
 };
@@ -70,12 +71,12 @@ pub struct PosController {
     current_sale: Option<Sale>,
     cart_products: HashMap<ProductId, SellableProduct>,
     held_summaries: Vec<SaleSummary>,
-    clock: fn() -> DateTime<Utc>,
+    clock: Clock,
 }
 
 impl PosController {
     pub fn new(conn: SharedConn) -> Result<Self, DbError> {
-        Self::with_clock(conn, Utc::now)
+        Self::with_local_clock(conn, Clock::system())
     }
 
     pub fn from_connection(conn: Connection) -> Result<Self, DbError> {
@@ -83,6 +84,10 @@ impl PosController {
     }
 
     pub fn with_clock(conn: SharedConn, clock: fn() -> DateTime<Utc>) -> Result<Self, DbError> {
+        Self::with_local_clock(conn, Clock::utc(clock))
+    }
+
+    pub fn with_local_clock(conn: SharedConn, clock: Clock) -> Result<Self, DbError> {
         let mut ctrl = Self {
             conn,
             query: String::new(),
@@ -188,7 +193,7 @@ impl PosController {
     }
 
     pub fn refresh(&mut self) -> Result<(), DbError> {
-        let today = (self.clock)().date_naive();
+        let today = self.clock.today();
         let trimmed = self.query.trim();
         let query_opt = (!trimmed.is_empty()).then_some(trimmed);
         let category = filter_category_from_index(self.category_index);
@@ -281,7 +286,7 @@ impl PosController {
         }
 
         let sale_id = self.ensure_open_sale()?;
-        let today = (self.clock)().date_naive();
+        let today = self.clock.today();
         let updated = {
             let mut conn = self.conn.borrow_mut();
             add_goods(&mut conn, sale_id, item.product.id, 1, today).map_err(|e| e.to_string())?
@@ -397,7 +402,7 @@ impl PosController {
         let (sale_id, line_id) = self.load_line_target(row)?;
         let trimmed = ref_raw.trim();
         let reference = (!trimmed.is_empty()).then(|| trimmed.to_owned());
-        let now = (self.clock)();
+        let now = self.clock.now_utc();
         let updated = {
             let mut conn = self.conn.borrow_mut();
             resolve_load(
@@ -415,7 +420,7 @@ impl PosController {
 
     pub fn resolve_load_failed(&mut self, row: usize) -> Result<(), String> {
         let (sale_id, line_id) = self.load_line_target(row)?;
-        let now = (self.clock)();
+        let now = self.clock.now_utc();
         let updated = {
             let mut conn = self.conn.borrow_mut();
             resolve_load(&mut conn, sale_id, line_id, LoadOutcome::Failed, now)
@@ -503,7 +508,7 @@ impl PosController {
             .current_sale
             .as_ref()
             .ok_or_else(|| "No active sale to cancel.".to_owned())?;
-        let now = (self.clock)();
+        let now = self.clock.now_utc();
         {
             let mut conn = self.conn.borrow_mut();
             cancel_sale(&mut conn, sale.id, now).map_err(|e| e.to_string())?;
@@ -528,8 +533,8 @@ impl PosController {
             CashEvaluation::Invalid(msg) => return Err(msg),
         };
 
-        let now = (self.clock)();
-        let today = now.date_naive();
+        let now = self.clock.now_utc();
+        let today = self.clock.tz().date(now);
         let completed = {
             let mut conn = self.conn.borrow_mut();
             complete_sale(&mut conn, sale.id, now, today).map_err(|e| e.to_string())?
@@ -547,7 +552,7 @@ impl PosController {
     }
 
     pub fn snapshot(&self) -> PosSnapshot {
-        let today = (self.clock)().date_naive();
+        let today = self.clock.today();
         let products = self
             .catalog
             .iter()
@@ -746,7 +751,7 @@ impl PosController {
         if let Some(sale) = self.current_sale.as_ref() {
             return Ok(sale.id);
         }
-        let now = (self.clock)();
+        let now = self.clock.now_utc();
         let created = {
             let mut conn = self.conn.borrow_mut();
             create_sale(&mut conn, now).map_err(|e| e.to_string())?
@@ -766,7 +771,7 @@ impl PosController {
                 pause_sale(&mut conn, sale.id).map_err(|e| e.to_string())?;
             }
             SaleStatus::New | SaleStatus::OnGoing => {
-                cancel_sale(&mut conn, sale.id, (self.clock)()).map_err(|e| e.to_string())?;
+                cancel_sale(&mut conn, sale.id, self.clock.now_utc()).map_err(|e| e.to_string())?;
             }
             SaleStatus::Paused | SaleStatus::Completed { .. } | SaleStatus::Cancelled { .. } => {}
         }
@@ -1223,5 +1228,52 @@ mod tests {
         assert_eq!(snap.products[0].price, "₱15.00");
         assert_eq!(snap.goods[0].unit_price, "₱6.00");
         assert_eq!(snap.total_text, "₱6.00");
+    }
+
+    #[test]
+    fn local_midnight_blocks_batch_expired_in_local_tz_before_utc_midnight() {
+        use chrono::NaiveDate;
+        use pharmacia_core::stock::NewStockBatch;
+
+        fn now_0730_ph() -> DateTime<Utc> {
+            // 2026-12-12 07:30 +08:00 (still 2026-12-11 in UTC)
+            Utc.with_ymd_and_hms(2026, 12, 11, 23, 30, 0).unwrap()
+        }
+
+        let mut conn = open_in_memory().unwrap();
+        let prod = create_product(
+            &mut conn,
+            NewProduct {
+                name: "Amoxicillin".into(),
+                size: None,
+                markup: pct("25"),
+                price_override: None,
+                category: Category::Misc,
+                status: ProductStatus::Active,
+            },
+        )
+        .unwrap();
+        receive_stock_batch(
+            &mut conn,
+            NewStockBatch {
+                product_id: prod.id,
+                qty_received: 5,
+                total_cost: cents("25.00"),
+                expiry: NaiveDate::from_ymd_opt(2026, 12, 11),
+                received_at: now_0730_ph() - chrono::TimeDelta::days(10),
+            },
+        )
+        .unwrap();
+
+        let tz = crate::time::LocalTz::fixed_east_opt(8 * 3600).unwrap();
+        let shared = Rc::new(RefCell::new(conn));
+        let mut ctrl =
+            PosController::with_local_clock(shared, Clock::with_tz(now_0730_ph, tz)).unwrap();
+
+        let snap = ctrl.snapshot();
+        assert_eq!(snap.products[0].sellable_text.as_str(), "0");
+        assert!(!snap.products[0].can_add);
+        let err = ctrl.add_product_row(0).unwrap_err();
+        assert!(err.contains("no sellable stock"), "unexpected err: {err}");
     }
 }

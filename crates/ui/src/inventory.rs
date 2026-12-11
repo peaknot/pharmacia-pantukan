@@ -18,6 +18,7 @@ use crate::format::{
     self, EXPIRING_SOON_DAYS, ProductFormValues, filter_category_from_index,
     filter_status_from_index,
 };
+use crate::time::Clock;
 use crate::{BatchRow, ProductRow, SelectedProductDetail};
 
 const EXPIRING_EXTENDED_DAYS: u64 = 90;
@@ -126,12 +127,16 @@ pub struct InventoryController {
     selected_id: Option<ProductId>,
     batches: Vec<StockBatch>,
     pending_discard_batch: Option<BatchId>,
-    clock: fn() -> DateTime<Utc>,
+    clock: Clock,
 }
 
 impl InventoryController {
     pub fn new(conn: Connection) -> Result<Self, DbError> {
-        Self::with_clock(conn, Utc::now)
+        Self::from_shared(Rc::new(RefCell::new(conn)))
+    }
+
+    pub fn from_shared(conn: SharedConn) -> Result<Self, DbError> {
+        Self::with_shared_local_clock(conn, Clock::system())
     }
 
     pub fn with_clock(conn: Connection, clock: fn() -> DateTime<Utc>) -> Result<Self, DbError> {
@@ -142,6 +147,10 @@ impl InventoryController {
         conn: SharedConn,
         clock: fn() -> DateTime<Utc>,
     ) -> Result<Self, DbError> {
+        Self::with_shared_local_clock(conn, Clock::utc(clock))
+    }
+
+    pub fn with_shared_local_clock(conn: SharedConn, clock: Clock) -> Result<Self, DbError> {
         let mut ctrl = Self {
             conn,
             query: String::new(),
@@ -287,7 +296,7 @@ impl InventoryController {
                     qty_received,
                     total_cost,
                     expiry,
-                    received_at: (self.clock)(),
+                    received_at: self.clock.now_utc(),
                 },
             )
             .map_err(|e| e.to_string())?
@@ -308,7 +317,7 @@ impl InventoryController {
         if batch.qty_on_hand == 0 {
             return Err("Batch has no remaining stock to discard.".to_owned());
         }
-        let today = (self.clock)().date_naive();
+        let today = self.clock.today();
         let Some(exp) = batch.expiry.filter(|&d| d < today) else {
             return Err("Only expired batches can be discarded.".to_owned());
         };
@@ -329,8 +338,8 @@ impl InventoryController {
             .pending_discard_batch
             .take()
             .ok_or_else(|| "Select an expired batch to discard.".to_owned())?;
-        let now = (self.clock)();
-        let today = now.date_naive();
+        let now = self.clock.now_utc();
+        let today = self.clock.tz().date(now);
         let discarded = {
             let mut conn = self.conn.borrow_mut();
             discard_expired_batch(&mut conn, batch_id, now, today)
@@ -341,7 +350,9 @@ impl InventoryController {
     }
 
     pub fn snapshot(&self) -> InventorySnapshot {
-        let today = (self.clock)().date_naive();
+        let now = self.clock.now_utc();
+        let tz = self.clock.tz();
+        let today = tz.date(now);
         let products = self
             .products
             .iter()
@@ -356,7 +367,7 @@ impl InventoryController {
         let next_fefo = self
             .selected_id
             .and_then(|id| next_fefo_batch_id(&self.batches, id, today));
-        let batches = format::to_batch_rows(&self.batches, next_fefo, today);
+        let batches = format::to_batch_rows(&self.batches, next_fefo, today, tz);
 
         InventorySnapshot {
             products,
@@ -367,7 +378,7 @@ impl InventoryController {
     }
 
     pub fn refresh(&mut self) -> Result<(), DbError> {
-        let today = (self.clock)().date_naive();
+        let today = self.clock.today();
         let (min_stock, max_stock, expiry) =
             StockPreset::from_index(self.preset_index).stock_and_expiry(today);
         let (sort_by, sort_dir) = SortOption::from_index(self.sort_index).to_core();
@@ -729,5 +740,61 @@ mod tests {
 
         // Rejects discarding an already-discarded batch.
         assert!(ctrl.open_discard_batch(1).is_err());
+    }
+
+    #[test]
+    fn expiry_and_batch_received_date_follow_local_midnight_before_0800() {
+        use pharmacia_core::db::open_in_memory;
+        use pharmacia_core::product::{Category, NewProduct, ProductStatus};
+
+        fn now_0730_ph() -> DateTime<Utc> {
+            // 2026-12-12 07:30 +08:00 (still 2026-12-11 in UTC)
+            chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 11, 23, 30, 0).unwrap()
+        }
+
+        let mut conn = open_in_memory().unwrap();
+        let prod = product::create_product(
+            &mut conn,
+            NewProduct {
+                name: "Cetirizine".into(),
+                size: None,
+                markup: pct("25"),
+                price_override: None,
+                category: Category::Misc,
+                status: ProductStatus::Active,
+            },
+        )
+        .unwrap();
+        receive_stock_batch(
+            &mut conn,
+            NewStockBatch {
+                product_id: prod.id,
+                qty_received: 5,
+                total_cost: cents("25.00"),
+                expiry: NaiveDate::from_ymd_opt(2026, 12, 11),
+                received_at: now_0730_ph() - chrono::TimeDelta::days(10),
+            },
+        )
+        .unwrap();
+
+        let tz = crate::time::LocalTz::fixed_east_opt(8 * 3600).unwrap();
+        let shared = Rc::new(RefCell::new(conn));
+        let mut ctrl =
+            InventoryController::with_shared_local_clock(shared, Clock::with_tz(now_0730_ph, tz))
+                .unwrap();
+
+        let snap = ctrl.snapshot();
+        assert_eq!(snap.batches[0].tag_text.as_str(), "EXPIRED");
+        assert!(snap.batches[0].can_discard);
+
+        ctrl.open_discard_batch(0).unwrap();
+        ctrl.confirm_discard_batch().unwrap();
+
+        ctrl.receive_batch_for_selected("10", "50.00", "").unwrap();
+        let after_receive = ctrl.snapshot();
+        assert_eq!(
+            after_receive.batches[0].received_text.as_str(),
+            "Received 2026-12-12"
+        );
     }
 }

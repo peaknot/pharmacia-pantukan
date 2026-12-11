@@ -15,6 +15,7 @@ use pharmacia_core::sale::{ELoadLine, LoadKind, LoadStatus, SaleStatus, SaleSumm
 use pharmacia_core::stock::{BatchId, StockBatch};
 use slint::SharedString;
 
+use crate::time::LocalTz;
 use crate::{
     BadgeTone, BatchRow, CompletedSaleRow, ELoadPromoRow, PosProductRow, ProductRow,
     SaleDetailGoodsRow, SaleDetailLoadRow, SaleRefundHistoryRow, SelectedProductDetail,
@@ -515,6 +516,7 @@ pub fn to_batch_rows(
     batches: &[StockBatch],
     next_fefo: Option<BatchId>,
     today: NaiveDate,
+    tz: LocalTz,
 ) -> Vec<BatchRow> {
     batches
         .iter()
@@ -550,7 +552,7 @@ pub fn to_batch_rows(
                 qty_text,
                 unit_cost: slint::format!("{}/unit ({})", batch.unit_cost, batch.total_cost),
                 expiry_text,
-                received_text: slint::format!("Received {}", batch.received_at.date_naive()),
+                received_text: slint::format!("Received {}", tz.date(batch.received_at)),
                 tag_text: tag_text.into(),
                 tag_tone,
                 is_next_fefo,
@@ -647,8 +649,12 @@ pub fn sales_date_filter_from_index(index: i32) -> SalesDateFilter {
     }
 }
 
+pub fn format_timestamp(ts: DateTime<Utc>, tz: LocalTz) -> SharedString {
+    tz.to_local(ts).format("%Y-%m-%d %H:%M").to_string().into()
+}
+
 pub fn format_timestamp_local(ts: DateTime<Utc>) -> SharedString {
-    ts.format("%Y-%m-%d %H:%M").to_string().into()
+    format_timestamp(ts, LocalTz::System)
 }
 
 pub fn sale_refund_badge(
@@ -664,7 +670,7 @@ pub fn sale_refund_badge(
     }
 }
 
-pub fn to_completed_sale_row(summary: &SaleSummary) -> CompletedSaleRow {
+pub fn to_completed_sale_row(summary: &SaleSummary, tz: LocalTz) -> CompletedSaleRow {
     let completed_at = match summary.status {
         SaleStatus::Completed { completed_at } => completed_at,
         _ => summary.created_at,
@@ -673,7 +679,7 @@ pub fn to_completed_sale_row(summary: &SaleSummary) -> CompletedSaleRow {
 
     CompletedSaleRow {
         title: slint::format!("Sale #{}", summary.id),
-        completed_at: format_timestamp_local(completed_at),
+        completed_at: format_timestamp(completed_at, tz),
         summary: slint::format!(
             "{} · {}",
             pluralize(summary.goods_lines, "item"),
@@ -760,6 +766,7 @@ pub fn to_sale_detail_load_row(
 pub fn to_sale_refund_history_row(
     refund: &Refund,
     products: &HashMap<ProductId, Product>,
+    tz: LocalTz,
 ) -> SaleRefundHistoryRow {
     let items = refund
         .lines
@@ -778,7 +785,7 @@ pub fn to_sale_refund_history_row(
         header: slint::format!(
             "Refund #{} · {}",
             refund.id,
-            format_timestamp_local(refund.created_at)
+            format_timestamp(refund.created_at, tz)
         ),
         amount: try_compute_refund_total(&refund.lines)
             .map_or_else(|| "—".into(), |t| t.to_string().into()),
@@ -1215,7 +1222,7 @@ mod tests {
             },
         ];
 
-        let rows = to_batch_rows(&batches, Some(BatchId::new(2)), today);
+        let rows = to_batch_rows(&batches, Some(BatchId::new(2)), today, LocalTz::utc());
         assert_eq!(rows.len(), 5);
 
         assert_eq!(rows[0].tag_text, "EXPIRED");
@@ -1591,7 +1598,7 @@ mod sales_tests {
         assert_eq!(sales_date_filter_from_index(99), SalesDateFilter::All);
 
         // Mixed sale: goods 10.00 fully refunded, 52.00 sent load keeps total at 62.00
-        let row = to_completed_sale_row(&summary("10.00", "62.00", "10.00", 1, 1));
+        let row = to_completed_sale_row(&summary("10.00", "62.00", "10.00", 1, 1), LocalTz::utc());
         assert_eq!(row.title.as_str(), "Sale #14");
         assert_eq!(row.completed_at.as_str(), "2026-12-03 10:42");
         assert_eq!(row.summary.as_str(), "1 item · 1 load");
@@ -1599,7 +1606,7 @@ mod sales_tests {
         assert_eq!(row.status_text.as_str(), "Refunded");
         assert_eq!(row.status_tone, BadgeTone::Neutral);
 
-        let plural = to_completed_sale_row(&summary("30.00", "81.00", "0.00", 2, 2));
+        let plural = to_completed_sale_row(&summary("30.00", "81.00", "0.00", 2, 2), LocalTz::utc());
         assert_eq!(plural.summary.as_str(), "2 items · 2 loads");
         assert_eq!(plural.status_text.as_str(), "Completed");
     }
@@ -1734,10 +1741,79 @@ mod sales_tests {
                 ],
             },
             &products,
+            LocalTz::utc(),
         );
         assert_eq!(history.header.as_str(), "Refund #3 · 2026-12-03 11:20");
         assert_eq!(history.amount.as_str(), "₱20.00");
         assert_eq!(history.items.as_str(), "Paracetamol × 2, SkyFlakes × 1");
         assert_eq!(history.reason.as_str(), "Bought wrong strength");
+    }
+
+    #[test]
+    fn timestamps_and_batch_received_dates_convert_to_local_tz() {
+        let tz = LocalTz::fixed_east_opt(8 * 3600).unwrap();
+        let late_utc = Utc.with_ymd_and_hms(2026, 12, 11, 23, 30, 0).unwrap();
+
+        assert_eq!(format_timestamp(late_utc, tz).as_str(), "2026-12-12 07:30");
+        assert_eq!(
+            format_timestamp_local(late_utc).as_str(),
+            late_utc
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        );
+
+        let sale_row = to_completed_sale_row(
+            &SaleSummary {
+                id: SaleId::new(14),
+                created_at: late_utc,
+                status: SaleStatus::Completed {
+                    completed_at: late_utc,
+                },
+                goods_total: cents("10.00"),
+                total: cents("10.00"),
+                refunded: PriceCents::ZERO,
+                goods_lines: 1,
+                load_lines: 0,
+                pending_loads: 0,
+            },
+            tz,
+        );
+        assert_eq!(sale_row.completed_at.as_str(), "2026-12-12 07:30");
+
+        let refund_row = to_sale_refund_history_row(
+            &Refund {
+                id: RefundId::new(3),
+                sale_id: SaleId::new(14),
+                created_at: late_utc,
+                reason: "Wrong item".into(),
+                lines: vec![RefundLine {
+                    product_id: ProductId::new(1),
+                    qty: 1,
+                    unit_price: cents("10.00"),
+                }],
+            },
+            &HashMap::new(),
+            tz,
+        );
+        assert_eq!(refund_row.header.as_str(), "Refund #3 · 2026-12-12 07:30");
+
+        let batch_rows = to_batch_rows(
+            &[StockBatch {
+                id: BatchId::new(1),
+                product_id: ProductId::new(1),
+                qty_received: 5,
+                qty_on_hand: 5,
+                total_cost: cents("25.00"),
+                unit_cost: cents("5.00"),
+                expiry: None,
+                received_at: late_utc,
+                discarded: None,
+            }],
+            None,
+            NaiveDate::from_ymd_opt(2026, 12, 12).unwrap(),
+            tz,
+        );
+        assert_eq!(batch_rows[0].received_text.as_str(), "Received 2026-12-12");
     }
 }

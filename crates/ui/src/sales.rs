@@ -22,10 +22,11 @@ use slint::SharedString;
 
 use crate::SharedConn;
 use crate::format::{
-    SalesDateFilter, format_timestamp_local, parse_refund_qty_input, sale_refund_badge,
+    SalesDateFilter, format_timestamp, parse_refund_qty_input, sale_refund_badge,
     sales_date_filter_from_index, to_completed_sale_row, to_sale_detail_goods_row,
     to_sale_detail_load_row, to_sale_refund_history_row,
 };
+use crate::time::{Clock, LocalTz};
 use crate::{
     BadgeTone, CompletedSaleRow, RefundDraftRow, SaleDetailGoodsRow, SaleDetailLoadRow,
     SaleRefundHistoryRow, SelectedSaleDetail,
@@ -66,12 +67,12 @@ pub struct SalesController {
     products_cache: HashMap<ProductId, Product>,
     promos_cache: HashMap<PromoId, Promo>,
     draft_items: Vec<DraftItem>,
-    clock: fn() -> DateTime<Utc>,
+    clock: Clock,
 }
 
 impl SalesController {
     pub fn new(conn: SharedConn) -> Result<Self, DbError> {
-        Self::with_clock(conn, Utc::now)
+        Self::with_local_clock(conn, Clock::system())
     }
 
     pub fn from_connection(conn: Connection) -> Result<Self, DbError> {
@@ -79,6 +80,10 @@ impl SalesController {
     }
 
     pub fn with_clock(conn: SharedConn, clock: fn() -> DateTime<Utc>) -> Result<Self, DbError> {
+        Self::with_local_clock(conn, Clock::utc(clock))
+    }
+
+    pub fn with_local_clock(conn: SharedConn, clock: Clock) -> Result<Self, DbError> {
         let mut ctrl = Self {
             conn,
             query: String::new(),
@@ -105,8 +110,8 @@ impl SalesController {
     }
 
     pub fn refresh(&mut self) -> Result<(), DbError> {
-        let now = (self.clock)();
-        let (created_from, created_to) = date_bounds(self.date_filter_index, now);
+        let now = self.clock.now_utc();
+        let (created_from, created_to) = date_bounds(self.date_filter_index, now, self.clock.tz());
         let trimmed = self.query.trim();
         let filter = SaleFilter {
             statuses: Some(vec![SaleStatusKind::Completed]),
@@ -165,7 +170,7 @@ impl SalesController {
             return Err("Select a completed sale first.".to_owned());
         };
 
-        let now = (self.clock)();
+        let now = self.clock.now_utc();
         if let Some(reason) = refund_block_reason(sale, &self.selected_refunds, now) {
             return Err(reason.to_owned());
         }
@@ -306,7 +311,7 @@ impl SalesController {
                     reason: reason.to_owned(),
                     lines,
                 },
-                (self.clock)(),
+                self.clock.now_utc(),
             )
             .map_err(format_refund_op_error)?
         };
@@ -318,9 +323,13 @@ impl SalesController {
     }
 
     pub fn snapshot(&self) -> SalesSnapshot {
-        let now = (self.clock)();
-        let sales: Vec<CompletedSaleRow> =
-            self.summaries.iter().map(to_completed_sale_row).collect();
+        let now = self.clock.now_utc();
+        let tz = self.clock.tz();
+        let sales: Vec<CompletedSaleRow> = self
+            .summaries
+            .iter()
+            .map(|s| to_completed_sale_row(s, tz))
+            .collect();
         let selected_row = self
             .selected_sale_id
             .and_then(|id| self.summaries.iter().position(|s| s.id == id))
@@ -342,9 +351,9 @@ impl SalesController {
                 let (status_text, status_tone) = sale_refund_badge(goods_total, refunded_total);
                 let completed_at = match sale.status {
                     SaleStatus::Completed { completed_at } => {
-                        slint::format!("Completed {}", format_timestamp_local(completed_at))
+                        slint::format!("Completed {}", format_timestamp(completed_at, tz))
                     }
-                    _ => slint::format!("Created {}", format_timestamp_local(sale.created_at)),
+                    _ => slint::format!("Created {}", format_timestamp(sale.created_at, tz)),
                 };
 
                 let block_reason = refund_block_reason(sale, &self.selected_refunds, now);
@@ -385,7 +394,7 @@ impl SalesController {
                 let refunds = self
                     .selected_refunds
                     .iter()
-                    .map(|r| to_sale_refund_history_row(r, &self.products_cache))
+                    .map(|r| to_sale_refund_history_row(r, &self.products_cache, tz))
                     .collect();
 
                 (detail, goods, loads, refunds)
@@ -424,7 +433,7 @@ impl SalesController {
             return Ok(());
         };
 
-        let today = (self.clock)().date_naive();
+        let today = self.clock.today();
         let conn = self.conn.borrow();
         let sale = get_sale(&conn, sale_id)?;
         let refunds = if sale.is_some() {
@@ -471,15 +480,11 @@ impl SalesController {
 fn date_bounds(
     date_filter_index: i32,
     now: DateTime<Utc>,
+    tz: LocalTz,
 ) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
     match sales_date_filter_from_index(date_filter_index) {
         SalesDateFilter::Today => {
-            let today = now.date_naive();
-            let start = today.and_hms_opt(0, 0, 0).expect("valid midnight").and_utc();
-            let end = today
-                .and_hms_nano_opt(23, 59, 59, 999_999_999)
-                .expect("valid end of day")
-                .and_utc();
+            let (start, end) = tz.day_bounds_utc(tz.date(now));
             (Some(start), Some(end))
         }
         SalesDateFilter::Last7Days => (Some(now - TimeDelta::days(7)), None),
@@ -936,5 +941,67 @@ mod tests {
         assert_eq!(snap_after_r2.detail.net_total.as_str(), "₱0.00");
         assert!(!snap_after_r2.detail.can_refund);
         assert_eq!(snap_after_r2.detail_refunds.len(), 2);
+    }
+
+    #[test]
+    fn today_filter_and_timestamps_use_local_offset_across_utc_midnight() {
+        let mut conn = open_in_memory().unwrap();
+        let biogesic = seed_biogesic(&mut conn, 20);
+
+        // 2026-12-11 23:50 +08:00 (local yesterday)
+        let t_yesterday_local = Utc.with_ymd_and_hms(2026, 12, 11, 15, 50, 0).unwrap();
+        let s_yday = create_sale(&mut conn, t_yesterday_local).unwrap();
+        add_goods(&mut conn, s_yday.id, biogesic, 1, t_yesterday_local.date_naive()).unwrap();
+        let s_yday = complete_sale(
+            &mut conn,
+            s_yday.id,
+            t_yesterday_local,
+            t_yesterday_local.date_naive(),
+        )
+        .unwrap();
+
+        // 2026-12-12 07:30 +08:00 (local today before 08:00)
+        let t_today_morning = Utc.with_ymd_and_hms(2026, 12, 11, 23, 30, 0).unwrap();
+        let s_today = create_sale(&mut conn, t_today_morning).unwrap();
+        add_goods(&mut conn, s_today.id, biogesic, 2, t_today_morning.date_naive()).unwrap();
+        let s_today = complete_sale(
+            &mut conn,
+            s_today.id,
+            t_today_morning,
+            t_today_morning.date_naive(),
+        )
+        .unwrap();
+
+        fn now_10am_ph() -> DateTime<Utc> {
+            // 2026-12-12 10:00 +08:00
+            Utc.with_ymd_and_hms(2026, 12, 12, 2, 0, 0).unwrap()
+        }
+
+        let tz = crate::time::LocalTz::fixed_east_opt(8 * 3600).unwrap();
+        let shared = Rc::new(RefCell::new(conn));
+        let mut ctrl =
+            SalesController::with_local_clock(shared, Clock::with_tz(now_10am_ph, tz)).unwrap();
+
+        ctrl.set_date_filter_index(0).unwrap();
+        let snap = ctrl.snapshot();
+        assert_eq!(
+            snap.sales.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+            vec![format!("Sale #{}", s_today.id)]
+        );
+        assert_ne!(snap.sales[0].title.as_str(), format!("Sale #{}", s_yday.id));
+        assert_eq!(snap.sales[0].completed_at.as_str(), "2026-12-12 07:30");
+        assert_eq!(
+            snap.detail.completed_at.as_str(),
+            "Completed 2026-12-12 07:30"
+        );
+
+        ctrl.open_refund_draft().unwrap();
+        ctrl.set_draft_qty_text(0, "1").unwrap();
+        ctrl.submit_refund("Wrong strength").unwrap();
+        let snap_refund = ctrl.snapshot();
+        assert_eq!(
+            snap_refund.detail_refunds[0].header.as_str(),
+            "Refund #1 · 2026-12-12 10:00"
+        );
     }
 }

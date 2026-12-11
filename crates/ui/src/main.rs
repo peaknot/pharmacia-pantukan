@@ -4,12 +4,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use chrono::Utc;
 use pharmacia_core::db;
 use pharmacia_ui::eload::ELoadController;
 use pharmacia_ui::inventory::InventoryController;
 use pharmacia_ui::pos::PosController;
 use pharmacia_ui::sales::SalesController;
+use pharmacia_ui::time::Clock;
 use pharmacia_ui::{MainWindow, app, demo, settings};
 use slint::ComponentHandle;
 
@@ -85,14 +85,15 @@ fn run(opts: CliOptions) -> Result<(), String> {
     };
 
     if opts.seed_demo {
-        demo::seed_demo_if_empty(&mut conn, Utc::now()).map_err(|e| e.to_string())?;
+        demo::seed_demo_if_empty_with_clock(&mut conn, Clock::system())
+            .map_err(|e| e.to_string())?;
     }
 
     let shared = Rc::new(RefCell::new(conn));
     let pos_controller = PosController::new(shared.clone()).map_err(|e| e.to_string())?;
     let sales_controller = SalesController::new(shared.clone()).map_err(|e| e.to_string())?;
     let inventory_controller =
-        InventoryController::with_shared_conn(shared.clone(), Utc::now).map_err(|e| e.to_string())?;
+        InventoryController::from_shared(shared.clone()).map_err(|e| e.to_string())?;
     let eload_controller = ELoadController::new(shared).map_err(|e| e.to_string())?;
     let ui = MainWindow::new().map_err(|e| e.to_string())?;
 
