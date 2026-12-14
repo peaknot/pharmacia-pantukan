@@ -1,3 +1,4 @@
+import { BadgeTone } from "theme.slint";
 import { AppScreen, AppState } from "pos_globals.slint";
 
 export enum LayoutMode { compact, medium, wide }
@@ -61,8 +62,13 @@ export global Nav {
 export global SettingsState {
     in-out property <bool> open: false;
     in property <string> error-text;
+    in property <string> db-path-text;
+    in property <bool> can-backup: false;
+    in property <string> backup-status-text;
+    in property <BadgeTone> backup-status-tone: BadgeTone.neutral;
 }
 
 export global SettingsActions {
     callback save();
+    callback backup-now();
 }

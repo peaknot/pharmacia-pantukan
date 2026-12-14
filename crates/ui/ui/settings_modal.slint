@@ -1,4 +1,4 @@
-import { Theme, ThemePreference } from "theme.slint";
+import { Theme, ThemePreference, BadgeTone } from "theme.slint";
 import {
     LayoutChoice,
     TextSize,
@@ -6,7 +6,7 @@ import {
     SettingsState,
     SettingsActions,
 } from "layout.slint";
-import { PrimaryButton, SegmentedControl, ErrorBox, ModalFrame } from "components.slint";
+import { PrimaryButton, AppButton, SegmentedControl, ErrorBox, ModalFrame } from "components.slint";
 
 component SettingGroup inherits VerticalLayout {
     in property <string> label;
@@ -87,6 +87,61 @@ export component SettingsModal inherits ModalFrame {
                         : idx == 2 ? TextSize.larger
                         : TextSize.normal;
                     SettingsActions.save();
+                }
+            }
+        }
+
+        SettingGroup {
+            label: "Database";
+            hint: SettingsState.can-backup
+                ? "Automatic daily backups keep the last 30 days in the backups folder."
+                : "Backups are disabled while running an in-memory database.";
+
+            VerticalLayout {
+                spacing: 8px;
+
+                Rectangle {
+                    background: Theme.surface-alt;
+                    border-color: Theme.border;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    height: db-path-label.preferred-height + 16px;
+
+                    db-path-label := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: SettingsState.db-path-text != "" ? SettingsState.db-path-text : "pharmacia.db";
+                        wrap: word-wrap;
+                        font-size: 0.75rem;
+                        color: Theme.ink-2;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+
+                    backup-now-btn := AppButton {
+                        text: "Back up now";
+                        enabled: SettingsState.can-backup;
+                        clicked => { SettingsActions.backup-now(); }
+                    }
+                }
+
+                if SettingsState.backup-status-text != "" : Rectangle {
+                    background: Theme.badge-bg(SettingsState.backup-status-tone);
+                    border-radius: 6px;
+                    height: backup-status-label.preferred-height + 16px;
+
+                    backup-status-label := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: SettingsState.backup-status-text;
+                        wrap: word-wrap;
+                        font-size: 0.8125rem;
+                        color: Theme.badge-fg(SettingsState.backup-status-tone);
+                        vertical-alignment: center;
+                    }
                 }
             }
         }
