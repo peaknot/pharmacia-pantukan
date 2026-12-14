@@ -12,6 +12,8 @@ pub mod demo;
 pub mod eload;
 pub mod format;
 pub mod inventory;
+pub mod lock;
+pub mod paths;
 pub mod pos;
 pub mod sales;
 pub mod settings;

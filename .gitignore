@@ -4,4 +4,6 @@
 *.db-shm
 pharmacia.conf
 pharmacia.conf.tmp
+*.db.lock
+/backups
 /docs
