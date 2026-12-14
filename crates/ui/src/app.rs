@@ -1,17 +1,19 @@
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use pharmacia_core::db::DbError;
+use pharmacia_core::db::{self, DbError};
 use pharmacia_core::eload::Network;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 
+use crate::SharedConn;
 use crate::eload::ELoadController;
 use crate::format::{ProductFormValues, PromoFormValues};
 use crate::inventory::InventoryController;
 use crate::pos::PosController;
 use crate::sales::SalesController;
 use crate::settings;
+use crate::time::Clock;
 use crate::{
     AppActions, AppScreen, AppState, BadgeTone, BatchRow, CartGoodsRow, CartLoadRow,
     CompletedSaleRow, ELoadActions, ELoadModalKind, ELoadPromoRow, ELoadState, HeldSaleRow,
@@ -1573,4 +1575,159 @@ pub fn bind_settings(ui: &MainWindow, settings_path: PathBuf) {
             Err(err) => state.set_error_text(err.to_string().into()),
         }
     });
+}
+
+pub struct DatabaseSettingsConfig {
+    pub conn: SharedConn,
+    pub db_label: SharedString,
+    pub backups_dir: Option<PathBuf>,
+    pub initial_warning: Option<SharedString>,
+    pub clock: Clock,
+}
+
+pub fn run_manual_backup(
+    conn: &SharedConn,
+    backups_dir: Option<&Path>,
+    clock: Clock,
+) -> (BadgeTone, SharedString) {
+    let Some(dir) = backups_dir else {
+        return (
+            BadgeTone::Warn,
+            "Backups are disabled while running an in-memory database.".into(),
+        );
+    };
+    let local_now = clock.tz().to_local(clock.now_utc());
+    let conn_ref = conn.borrow();
+    match db::create_manual_backup(&conn_ref, dir, local_now) {
+        Ok(path) => (
+            BadgeTone::Good,
+            slint::format!("Saved backup to {}", path.display()),
+        ),
+        Err(err) => (BadgeTone::Danger, slint::format!("Backup failed: {err}")),
+    }
+}
+
+pub fn bind_database_settings(ui: &MainWindow, cfg: DatabaseSettingsConfig) {
+    let state = ui.global::<SettingsState>();
+    state.set_db_path_text(cfg.db_label);
+    state.set_can_backup(cfg.backups_dir.is_some());
+    if let Some(warning) = cfg.initial_warning {
+        state.set_backup_status_tone(BadgeTone::Warn);
+        state.set_backup_status_text(warning);
+    } else {
+        state.set_backup_status_tone(BadgeTone::Neutral);
+        state.set_backup_status_text(SharedString::new());
+    }
+
+    let ui_weak = ui.as_weak();
+    let conn = cfg.conn;
+    let backups_dir = cfg.backups_dir;
+    let clock = cfg.clock;
+    ui.global::<SettingsActions>().on_backup_now(move || {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        let (tone, text) = run_manual_backup(&conn, backups_dir.as_deref(), clock);
+        let state = ui.global::<SettingsState>();
+        state.set_backup_status_tone(tone);
+        state.set_backup_status_text(text);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+    use pharmacia_core::db::product::{create_product, list_products};
+    use pharmacia_core::money::MarkupRate;
+    use pharmacia_core::product::{Category, NewProduct, ProductFilter, ProductStatus};
+
+    use super::*;
+    use crate::time::LocalTz;
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "pharmacia-app-test-{}-{}-{n}",
+                tag,
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fixed_utc() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 14, 1, 55, 9).unwrap()
+    }
+
+    #[test]
+    fn run_manual_backup_writes_timestamped_snapshot_and_handles_in_memory_and_errors() {
+        let dir = TempDirGuard::new("manual-backup");
+        let db_path = dir.path().join("pharmacia.db");
+        let mut conn = db::open(&db_path).unwrap();
+        create_product(
+            &mut conn,
+            NewProduct {
+                name: "Alcohol".into(),
+                size: None,
+                markup: MarkupRate::try_from("25").unwrap(),
+                price_override: None,
+                category: Category::Misc,
+                status: ProductStatus::Active,
+            },
+        )
+        .unwrap();
+
+        let shared = Rc::new(RefCell::new(conn));
+        let tz = LocalTz::fixed_east_opt(8 * 3600).unwrap();
+        let clock = Clock::with_tz(fixed_utc, tz);
+
+        // 1) In-memory mode disables backups.
+        let (tone, msg) = run_manual_backup(&shared, None, clock);
+        assert_eq!(tone, BadgeTone::Warn);
+        assert_eq!(
+            msg.as_str(),
+            "Backups are disabled while running an in-memory database."
+        );
+
+        // 2) File-backed DB creates a readable snapshot.
+        let backups_dir = db::default_backups_dir(&db_path);
+        let (tone, msg) = run_manual_backup(&shared, Some(&backups_dir), clock);
+        assert_eq!(tone, BadgeTone::Good);
+        assert!(msg.as_str().starts_with("Saved backup to "));
+        let expected_path = backups_dir.join("pharmacia-manual-2026-12-14-095509.db");
+        assert!(expected_path.exists());
+        let snap = db::open(&expected_path).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        assert_eq!(
+            list_products(&snap, &ProductFilter::default(), today)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 3) Unwritable backups_dir returns Danger status.
+        let blocked = dir.path().join("blocked");
+        fs::write(&blocked, b"file").unwrap();
+        let (tone, msg) = run_manual_backup(&shared, Some(&blocked), clock);
+        assert_eq!(tone, BadgeTone::Danger);
+        assert!(msg.as_str().starts_with("Backup failed: "));
+    }
 }

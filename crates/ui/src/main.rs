@@ -1,17 +1,20 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
 use pharmacia_core::db;
+use pharmacia_ui::app::DatabaseSettingsConfig;
 use pharmacia_ui::eload::ELoadController;
 use pharmacia_ui::inventory::InventoryController;
+use pharmacia_ui::lock::{InstanceLock, LockError};
+use pharmacia_ui::paths::AppDirs;
 use pharmacia_ui::pos::PosController;
 use pharmacia_ui::sales::SalesController;
 use pharmacia_ui::time::Clock;
-use pharmacia_ui::{MainWindow, app, demo, settings};
-use slint::ComponentHandle;
+use pharmacia_ui::{AlreadyRunningWindow, MainWindow, app, demo, settings};
+use slint::{ComponentHandle, SharedString};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DbTarget {
@@ -32,6 +35,17 @@ enum CliAction {
     Help,
 }
 
+enum RunError {
+    AlreadyRunning,
+    Message(String),
+}
+
+impl<E: std::fmt::Display> From<E> for RunError {
+    fn from(err: E) -> Self {
+        Self::Message(err.to_string())
+    }
+}
+
 fn main() -> ExitCode {
     let env_db = std::env::var_os("PHARMACIA_DB")
         .filter(|v| !v.is_empty())
@@ -39,8 +53,14 @@ fn main() -> ExitCode {
     let env_settings = std::env::var_os("PHARMACIA_SETTINGS")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
+    let default_dirs = AppDirs::system();
 
-    let action = match parse_args(std::env::args_os().skip(1), env_db, env_settings) {
+    let action = match parse_args(
+        std::env::args_os().skip(1),
+        env_db,
+        env_settings,
+        &default_dirs,
+    ) {
         Ok(action) => action,
         Err(msg) => {
             eprintln!("error: {msg}");
@@ -57,15 +77,17 @@ fn main() -> ExitCode {
         CliAction::Run(opts) => opts,
     };
 
-    if let Err(err) = run(opts) {
-        eprintln!("error: {err}");
-        return ExitCode::FAILURE;
+    match run(opts) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(RunError::AlreadyRunning) => ExitCode::FAILURE,
+        Err(RunError::Message(err)) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
     }
-
-    ExitCode::SUCCESS
 }
 
-fn run(opts: CliOptions) -> Result<(), String> {
+fn run(opts: CliOptions) -> Result<(), RunError> {
     let initial_settings = match settings::load(&opts.settings) {
         Ok((loaded, warnings)) => {
             for warning in warnings {
@@ -79,23 +101,67 @@ fn run(opts: CliOptions) -> Result<(), String> {
         }
     };
 
+    let _instance_lock = match &opts.db {
+        DbTarget::File(path) => match InstanceLock::acquire_for_db(path) {
+            Ok(lock) => Some(lock),
+            Err(LockError::AlreadyRunning { db_path, .. }) => {
+                eprintln!(
+                    "error: another instance of Pharmacia Pantukan is already using {}",
+                    db_path.display()
+                );
+                show_already_running_prompt(&db_path, &initial_settings);
+                return Err(RunError::AlreadyRunning);
+            }
+            Err(err) => return Err(RunError::Message(err.to_string())),
+        },
+        DbTarget::InMemory => None,
+    };
+
+    let clock = Clock::system();
     let mut conn = match &opts.db {
-        DbTarget::InMemory => db::open_in_memory().map_err(|e| e.to_string())?,
-        DbTarget::File(path) => db::open(path).map_err(|e| e.to_string())?,
+        DbTarget::InMemory => db::open_in_memory()?,
+        DbTarget::File(path) => db::open(path)?,
     };
 
     if opts.seed_demo {
-        demo::seed_demo_if_empty_with_clock(&mut conn, Clock::system())
-            .map_err(|e| e.to_string())?;
+        demo::seed_demo_if_empty_with_clock(&mut conn, clock)?;
     }
 
+    let (db_label, backups_dir, initial_warning) = match &opts.db {
+        DbTarget::InMemory => (
+            SharedString::from("In-memory database (temporary session)"),
+            None,
+            None,
+        ),
+        DbTarget::File(path) => {
+            let backups_dir = db::default_backups_dir(path);
+            let warning = match db::ensure_daily_backup(
+                &conn,
+                &backups_dir,
+                clock.today(),
+                db::DEFAULT_DAILY_BACKUP_KEEP,
+            ) {
+                Ok(_) => None,
+                Err(err) => {
+                    let msg = format!("Daily backup failed: {err}");
+                    eprintln!("warning: {msg}");
+                    Some(SharedString::from(msg))
+                }
+            };
+            (
+                SharedString::from(path.display().to_string()),
+                Some(backups_dir),
+                warning,
+            )
+        }
+    };
+
     let shared = Rc::new(RefCell::new(conn));
-    let pos_controller = PosController::new(shared.clone()).map_err(|e| e.to_string())?;
-    let sales_controller = SalesController::new(shared.clone()).map_err(|e| e.to_string())?;
-    let inventory_controller =
-        InventoryController::from_shared(shared.clone()).map_err(|e| e.to_string())?;
-    let eload_controller = ELoadController::new(shared).map_err(|e| e.to_string())?;
-    let ui = MainWindow::new().map_err(|e| e.to_string())?;
+    let pos_controller = PosController::new(shared.clone())?;
+    let sales_controller = SalesController::new(shared.clone())?;
+    let inventory_controller = InventoryController::from_shared(shared.clone())?;
+    let eload_controller = ELoadController::new(shared.clone())?;
+    let ui = MainWindow::new()?;
 
     settings::apply(&ui, &initial_settings);
     app::bind(
@@ -106,8 +172,34 @@ fn run(opts: CliOptions) -> Result<(), String> {
         eload_controller,
     );
     app::bind_settings(&ui, opts.settings);
+    app::bind_database_settings(
+        &ui,
+        DatabaseSettingsConfig {
+            conn: shared,
+            db_label,
+            backups_dir,
+            initial_warning,
+            clock,
+        },
+    );
 
-    ui.run().map_err(|e| e.to_string())
+    ui.run()?;
+    Ok(())
+}
+
+fn show_already_running_prompt(db_path: &Path, initial_settings: &settings::Settings) {
+    let Ok(dialog) = AlreadyRunningWindow::new() else {
+        return;
+    };
+    settings::apply_to_already_running(&dialog, initial_settings);
+    dialog.set_db_path(db_path.display().to_string().into());
+    let dialog_weak = dialog.as_weak();
+    dialog.on_close_requested(move || {
+        if let Some(dialog) = dialog_weak.upgrade() {
+            let _ = dialog.hide();
+        }
+    });
+    let _ = dialog.run();
 }
 
 fn help_text() -> &'static str {
@@ -118,6 +210,7 @@ fn parse_args<I, S>(
     args: I,
     env_db: Option<PathBuf>,
     env_settings: Option<PathBuf>,
+    default_dirs: &AppDirs,
 ) -> Result<CliAction, String>
 where
     I: IntoIterator<Item = S>,
@@ -178,23 +271,23 @@ where
         return Err("cannot combine --db and --in-memory".to_owned());
     }
 
-    let db = if in_memory {
-        DbTarget::InMemory
+    let explicit_db = db_path.or(env_db);
+    let (db, settings) = if in_memory {
+        let settings = settings_path
+            .or(env_settings)
+            .unwrap_or_else(|| default_dirs.default_settings_path());
+        (DbTarget::InMemory, settings)
+    } else if let Some(custom_db) = explicit_db {
+        let settings = settings_path
+            .or(env_settings)
+            .unwrap_or_else(|| settings::default_settings_path(Some(&custom_db)));
+        (DbTarget::File(custom_db), settings)
     } else {
-        DbTarget::File(
-            db_path
-                .or(env_db)
-                .unwrap_or_else(|| PathBuf::from("pharmacia.db")),
-        )
+        let settings = settings_path
+            .or(env_settings)
+            .unwrap_or_else(|| default_dirs.default_settings_path());
+        (DbTarget::File(default_dirs.default_db_path()), settings)
     };
-
-    let default_db_path = match &db {
-        DbTarget::File(path) => Some(path.as_path()),
-        DbTarget::InMemory => None,
-    };
-    let settings = settings_path
-        .or(env_settings)
-        .unwrap_or_else(|| settings::default_settings_path(default_db_path));
 
     Ok(CliAction::Run(CliOptions {
         db,
@@ -207,20 +300,28 @@ where
 mod tests {
     use super::*;
 
+    fn test_dirs() -> AppDirs {
+        AppDirs {
+            data_dir: PathBuf::from("/os/data/pharmacia-pantukan"),
+            config_dir: PathBuf::from("/os/cfg/pharmacia-pantukan"),
+        }
+    }
+
     #[test]
     fn parse_args_resolves_default_env_flag_and_in_memory() {
+        let dirs = test_dirs();
         let empty: [&str; 0] = [];
         assert_eq!(
-            parse_args(empty, None, None),
+            parse_args(empty, None, None, &dirs),
             Ok(CliAction::Run(CliOptions {
-                db: DbTarget::File(PathBuf::from("pharmacia.db")),
-                settings: PathBuf::from("pharmacia.conf"),
+                db: DbTarget::File(PathBuf::from("/os/data/pharmacia-pantukan/pharmacia.db")),
+                settings: PathBuf::from("/os/cfg/pharmacia-pantukan/pharmacia.conf"),
                 seed_demo: false,
             }))
         );
 
         assert_eq!(
-            parse_args(empty, Some(PathBuf::from("data/env.db")), None),
+            parse_args(empty, Some(PathBuf::from("data/env.db")), None, &dirs),
             Ok(CliAction::Run(CliOptions {
                 db: DbTarget::File(PathBuf::from("data/env.db")),
                 settings: PathBuf::from("data/pharmacia.conf"),
@@ -233,6 +334,7 @@ mod tests {
                 ["--db", "custom.db"],
                 Some(PathBuf::from("env.db")),
                 Some(PathBuf::from("env.conf")),
+                &dirs,
             ),
             Ok(CliAction::Run(CliOptions {
                 db: DbTarget::File(PathBuf::from("custom.db")),
@@ -246,6 +348,7 @@ mod tests {
                 ["--db=inline.db", "--settings=/tmp/ui.conf", "--seed-demo"],
                 None,
                 Some(PathBuf::from("env.conf")),
+                &dirs,
             ),
             Ok(CliAction::Run(CliOptions {
                 db: DbTarget::File(PathBuf::from("inline.db")),
@@ -259,33 +362,35 @@ mod tests {
                 ["--in-memory", "--seed-demo"],
                 Some(PathBuf::from("data/env.db")),
                 None,
+                &dirs,
             ),
             Ok(CliAction::Run(CliOptions {
                 db: DbTarget::InMemory,
-                settings: PathBuf::from("pharmacia.conf"),
+                settings: PathBuf::from("/os/cfg/pharmacia-pantukan/pharmacia.conf"),
                 seed_demo: true,
             }))
         );
 
         assert_eq!(
-            parse_args(["--settings", "custom.conf"], None, None),
+            parse_args(["--settings", "custom.conf"], None, None, &dirs),
             Ok(CliAction::Run(CliOptions {
-                db: DbTarget::File(PathBuf::from("pharmacia.db")),
+                db: DbTarget::File(PathBuf::from("/os/data/pharmacia-pantukan/pharmacia.db")),
                 settings: PathBuf::from("custom.conf"),
                 seed_demo: false,
             }))
         );
 
-        assert_eq!(parse_args(["--help"], None, None), Ok(CliAction::Help));
+        assert_eq!(parse_args(["--help"], None, None, &dirs), Ok(CliAction::Help));
     }
 
     #[test]
     fn parse_args_rejects_invalid_combinations_and_missing_values() {
-        assert!(parse_args(["--db"], None, None).is_err());
-        assert!(parse_args(["--db="], None, None).is_err());
-        assert!(parse_args(["--settings"], None, None).is_err());
-        assert!(parse_args(["--settings="], None, None).is_err());
-        assert!(parse_args(["--db", "a.db", "--in-memory"], None, None).is_err());
-        assert!(parse_args(["--unknown"], None, None).is_err());
+        let dirs = test_dirs();
+        assert!(parse_args(["--db"], None, None, &dirs).is_err());
+        assert!(parse_args(["--db="], None, None, &dirs).is_err());
+        assert!(parse_args(["--settings"], None, None, &dirs).is_err());
+        assert!(parse_args(["--settings="], None, None, &dirs).is_err());
+        assert!(parse_args(["--db", "a.db", "--in-memory"], None, None, &dirs).is_err());
+        assert!(parse_args(["--unknown"], None, None, &dirs).is_err());
     }
 }

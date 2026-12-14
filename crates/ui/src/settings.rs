@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use slint::ComponentHandle;
 
 use crate::{
-    Layout, LayoutChoice as SlintLayoutChoice, MainWindow, TextSize as SlintTextSize, Theme,
-    ThemePreference as SlintThemePreference,
+    AlreadyRunningWindow, Layout, LayoutChoice as SlintLayoutChoice, MainWindow,
+    TextSize as SlintTextSize, Theme, ThemePreference as SlintThemePreference,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -266,6 +266,21 @@ pub fn apply(ui: &MainWindow, settings: &Settings) {
         LayoutChoice::Wide => SlintLayoutChoice::Wide,
     });
     layout.set_text_size(match settings.text_size {
+        TextSize::Normal => SlintTextSize::Normal,
+        TextSize::Large => SlintTextSize::Large,
+        TextSize::Larger => SlintTextSize::Larger,
+    });
+}
+
+/// Applies saved theme and text-size preferences to the `AlreadyRunningWindow` dialog.
+pub fn apply_to_already_running(dialog: &AlreadyRunningWindow, settings: &Settings) {
+    let pref = match settings.theme {
+        ThemeChoice::System => SlintThemePreference::System,
+        ThemeChoice::Light => SlintThemePreference::Light,
+        ThemeChoice::Dark => SlintThemePreference::Dark,
+    };
+    dialog.global::<Theme>().invoke_set_preference(pref);
+    dialog.global::<Layout>().set_text_size(match settings.text_size {
         TextSize::Normal => SlintTextSize::Normal,
         TextSize::Large => SlintTextSize::Large,
         TextSize::Larger => SlintTextSize::Larger,

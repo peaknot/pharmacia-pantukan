@@ -68,7 +68,7 @@ fn migrate_with_list(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{backup, open_in_memory};
+    use crate::db::{self, open_in_memory};
     use std::{env, fs, process, sync};
 
     #[test]
