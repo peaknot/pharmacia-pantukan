@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 pub const APP_DIR_NAME: &str = "pharmacia-pantukan";
 pub const DEFAULT_DB_FILENAME: &str = "pharmacia.db";
 pub const DEFAULT_SETTINGS_FILENAME: &str = "pharmacia.conf";
+pub const DEFAULT_LOGS_SUBDIR: &str = "logs";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
@@ -50,6 +51,10 @@ impl AppDirs {
 
     pub fn default_settings_path(&self) -> PathBuf {
         self.config_dir.join(DEFAULT_SETTINGS_FILENAME)
+    }
+
+    pub fn default_logs_dir(&self) -> PathBuf {
+        self.data_dir.join(DEFAULT_LOGS_SUBDIR)
     }
 
     pub fn system() -> Self {
@@ -153,6 +158,33 @@ pub fn lock_path_for_db(db_path: &Path) -> PathBuf {
     let mut os: OsString = db_path.as_os_str().to_os_string();
     os.push(".lock");
     PathBuf::from(os)
+}
+
+pub fn default_logs_dir_for_db(db_path: &Path) -> PathBuf {
+    if let Some(dir) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        dir.join(DEFAULT_LOGS_SUBDIR)
+    } else {
+        PathBuf::from(DEFAULT_LOGS_SUBDIR)
+    }
+}
+
+pub fn resolve_logs_dir(
+    cli_log_dir: Option<PathBuf>,
+    env_log_dir: Option<PathBuf>,
+    in_memory: bool,
+    explicit_db: Option<&Path>,
+    default_dirs: &AppDirs,
+) -> Option<PathBuf> {
+    if let Some(dir) = cli_log_dir.or(env_log_dir) {
+        return Some(dir);
+    }
+    if in_memory {
+        None
+    } else if let Some(custom_db) = explicit_db {
+        Some(default_logs_dir_for_db(custom_db))
+    } else {
+        Some(default_dirs.default_logs_dir())
+    }
 }
 
 #[cfg(test)]
@@ -324,6 +356,100 @@ mod tests {
         assert_eq!(
             lock_path_for_db(Path::new("pharmacia.db")),
             PathBuf::from("pharmacia.db.lock")
+        );
+    }
+
+    #[test]
+    fn default_logs_dir_and_resolve_logs_dir_cover_platforms_and_precedence() {
+        let linux_dirs = AppDirs::resolve(
+            Platform::Linux,
+            env_from(&[("XDG_DATA_HOME", "/xdg/data"), ("XDG_CONFIG_HOME", "/xdg/cfg")]),
+            None,
+        );
+        assert_eq!(
+            linux_dirs.default_logs_dir(),
+            PathBuf::from("/xdg/data/pharmacia-pantukan/logs")
+        );
+
+        let win_dirs = AppDirs::resolve(
+            Platform::Windows,
+            env_from(&[("LOCALAPPDATA", r"C:\Users\Alice\AppData\Local")]),
+            None,
+        );
+        assert_eq!(
+            win_dirs.default_logs_dir(),
+            PathBuf::from(r"C:\Users\Alice\AppData\Local")
+                .join(APP_DIR_NAME)
+                .join(DEFAULT_LOGS_SUBDIR)
+        );
+
+        let android_dirs = AppDirs::resolve(
+            Platform::Android,
+            env_from(&[]),
+            Some(b"com.pharmacia.pantukan\0"),
+        );
+        assert_eq!(
+            android_dirs.default_logs_dir(),
+            PathBuf::from("/data/data/com.pharmacia.pantukan/files/logs")
+        );
+
+        assert_eq!(
+            default_logs_dir_for_db(Path::new("/srv/usb/pharmacia.db")),
+            PathBuf::from("/srv/usb/logs")
+        );
+        assert_eq!(
+            default_logs_dir_for_db(Path::new("data/shop.db")),
+            PathBuf::from("data/logs")
+        );
+        assert_eq!(
+            default_logs_dir_for_db(Path::new("pharmacia.db")),
+            PathBuf::from("logs")
+        );
+
+        // Precedence: cli_log_dir > env_log_dir > in_memory > explicit_db > default_dirs
+        assert_eq!(
+            resolve_logs_dir(
+                Some(PathBuf::from("/cli/logs")),
+                Some(PathBuf::from("/env/logs")),
+                true,
+                Some(Path::new("/db/pharmacia.db")),
+                &linux_dirs,
+            ),
+            Some(PathBuf::from("/cli/logs"))
+        );
+        assert_eq!(
+            resolve_logs_dir(
+                None,
+                Some(PathBuf::from("/env/logs")),
+                true,
+                Some(Path::new("/db/pharmacia.db")),
+                &linux_dirs,
+            ),
+            Some(PathBuf::from("/env/logs"))
+        );
+        assert_eq!(
+            resolve_logs_dir(
+                None,
+                None,
+                true,
+                Some(Path::new("/db/pharmacia.db")),
+                &linux_dirs,
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_logs_dir(
+                None,
+                None,
+                false,
+                Some(Path::new("/srv/usb/pharmacia.db")),
+                &linux_dirs,
+            ),
+            Some(PathBuf::from("/srv/usb/logs"))
+        );
+        assert_eq!(
+            resolve_logs_dir(None, None, false, None, &linux_dirs),
+            Some(PathBuf::from("/xdg/data/pharmacia-pantukan/logs"))
         );
     }
 }

@@ -3294,6 +3294,8 @@ dependencies = [
  "slint",
  "slint-build",
  "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -7,3 +7,5 @@ pharmacia.conf.tmp
 *.db.lock
 /backups
 /docs
+*.log
+/logs
