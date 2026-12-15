@@ -18,6 +18,15 @@ pub(super) fn migrate_file(
     migrate_with_list(conn, Some(db_path), MIGRATIONS, now_utc)
 }
 
+#[tracing::instrument(
+    name = "schema_migration",
+    skip_all,
+    fields(
+        db_path = db_path.map_or_else(|| ":memory:".to_owned(), |p| p.display().to_string()),
+        version = tracing::field::Empty,
+    ),
+    err(Display),
+)]
 fn migrate_with_list(
     conn: &mut Connection,
     db_path: Option<&Path>,
@@ -28,45 +37,30 @@ fn migrate_with_list(
     let supported = migrations.len() as i64;
 
     if current > supported {
-        let err = DbError::SchemaTooNew {
+        tracing::Span::current().record("version", current);
+        return Err(DbError::SchemaTooNew {
             found: current,
             supported,
-        };
-        tracing::error!(version = current, error = %err, "schema migration failed");
-        return Err(err);
+        });
     }
 
     if current > 0
         && current < supported
         && let Some(path) = db_path
-        && let Err(err) =
-            backup::create_pre_migration_backup(conn, path, current, supported, now_utc)
     {
-        tracing::error!(version = current + 1, error = %err, "schema migration failed");
-        return Err(err);
+        tracing::Span::current().record("version", current + 1);
+        backup::create_pre_migration_backup(conn, path, current, supported, now_utc)?;
     }
-
-    let db_path_str = db_path.map_or_else(|| ":memory:".to_owned(), |p| p.display().to_string());
 
     for (i, sql) in migrations.iter().enumerate().skip(current as usize) {
         let version = (i + 1) as i64;
-        tracing::info!(
-            version,
-            db_path = db_path_str.as_str(),
-            "applying schema migration",
-        );
-        let step: Result<(), rusqlite::Error> = (|| {
-            let tx = conn.transaction()?;
-            tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", version)?;
-            tx.commit()?;
-            Ok(())
-        })();
-        if let Err(sql_err) = step {
-            let err = DbError::Sqlite(sql_err);
-            tracing::error!(version, error = %err, "schema migration failed");
-            return Err(err);
-        }
+        tracing::Span::current().record("version", version);
+        tracing::info!(version, "applying schema migration");
+
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit()?;
     }
     Ok(supported)
 }

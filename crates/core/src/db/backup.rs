@@ -30,11 +30,6 @@ pub fn default_backups_dir(db_path: &Path) -> PathBuf {
     }
 }
 
-fn log_backup_failed(dest: &Path, err: &DbError) {
-    let dest_str = dest.display().to_string();
-    tracing::error!(dest = dest_str.as_str(), error = %err, "backup failed");
-}
-
 fn write_snapshot_raw(conn: &Connection, dest: &Path) -> Result<(), DbError> {
     let file_name = dest.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
         io_err(
@@ -84,31 +79,29 @@ fn write_backup_with_kind(
     dest: &Path,
     kind: &'static str,
 ) -> Result<(), DbError> {
-    if let Err(err) = write_snapshot_raw(conn, dest) {
-        log_backup_failed(dest, &err);
-        return Err(err);
-    }
-
+    write_snapshot_raw(conn, dest)?;
     let path_str = dest.display().to_string();
     tracing::info!(kind, path = path_str.as_str(), "backup created");
     Ok(())
 }
 
+#[tracing::instrument(skip_all, fields(dest = dest.display().to_string()), err(Display))]
 pub fn backup_to(conn: &Connection, dest: &Path) -> Result<(), DbError> {
     write_backup_with_kind(conn, dest, "manual")
 }
 
+#[tracing::instrument(
+    skip_all,
+    fields(dest = backups_dir.display().to_string(), date = %local_today),
+    err(Display),
+)]
 pub fn ensure_daily_backup(
     conn: &Connection,
     backups_dir: &Path,
     local_today: NaiveDate,
     keep: usize,
 ) -> Result<Option<PathBuf>, DbError> {
-    if let Err(e) = fs::create_dir_all(backups_dir) {
-        let err = io_err(backups_dir, e);
-        log_backup_failed(backups_dir, &err);
-        return Err(err);
-    }
+    fs::create_dir_all(backups_dir).map_err(|e| io_err(backups_dir, e))?;
 
     let target = backups_dir.join(format!("pharmacia-daily-{local_today}.db"));
     let created = if !target.exists() {
@@ -118,10 +111,7 @@ pub fn ensure_daily_backup(
         None
     };
 
-    if let Err(err) = cleanup_and_prune_daily(backups_dir, keep) {
-        log_backup_failed(backups_dir, &err);
-        return Err(err);
-    }
+    cleanup_and_prune_daily(backups_dir, keep)?;
     Ok(created)
 }
 
@@ -199,16 +189,13 @@ fn unique_backup_path(backups_dir: &Path, stem: &str) -> PathBuf {
     }
 }
 
+#[tracing::instrument(skip_all, fields(dest = backups_dir.display().to_string()), err(Display))]
 pub fn create_manual_backup(
     conn: &Connection,
     backups_dir: &Path,
     local_now: DateTime<FixedOffset>,
 ) -> Result<PathBuf, DbError> {
-    if let Err(e) = fs::create_dir_all(backups_dir) {
-        let err = io_err(backups_dir, e);
-        log_backup_failed(backups_dir, &err);
-        return Err(err);
-    }
+    fs::create_dir_all(backups_dir).map_err(|e| io_err(backups_dir, e))?;
     let stem = format!("pharmacia-manual-{}", local_now.format("%Y-%m-%d-%H%M%S"));
     let dest = unique_backup_path(backups_dir, &stem);
 
@@ -218,6 +205,11 @@ pub fn create_manual_backup(
 }
 
 // NOTE: provide data type for the version
+#[tracing::instrument(
+    skip_all,
+    fields(dest = db_path.display().to_string(), from_version, to_version),
+    err(Display),
+)]
 pub(super) fn create_pre_migration_backup(
     conn: &Connection,
     db_path: &Path,
@@ -226,11 +218,7 @@ pub(super) fn create_pre_migration_backup(
     now_utc: DateTime<Utc>,
 ) -> Result<PathBuf, DbError> {
     let backups_dir = default_backups_dir(db_path);
-    if let Err(e) = fs::create_dir_all(&backups_dir) {
-        let err = io_err(&backups_dir, e);
-        log_backup_failed(&backups_dir, &err);
-        return Err(err);
-    }
+    fs::create_dir_all(&backups_dir).map_err(|e| io_err(&backups_dir, e))?;
     let stem = format!(
         "pharmacia-pre-v{from_version}-to-v{to_version}-{}",
         now_utc.format("%Y%m%d-%H%M%SZ")
