@@ -189,7 +189,7 @@ mod tests {
 
         let dir = TempDirGuard::new("pre-backup-fail");
         let db_path = dir.path().join("pharmacia.db");
-        let mut conn = db::open(&db_path).unwrap();
+        let mut conn = crate::db::open(&db_path).unwrap();
 
         // Create a regular file at `backups` so creating the backups directory fails.
         fs::write(dir.path().join("backups"), b"not a directory").unwrap();
