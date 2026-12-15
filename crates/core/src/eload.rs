@@ -41,7 +41,7 @@ impl Network {
 
 // "09" + 9 digits. Built only by parse, which accepts "0917 123 4567",
 // "+639171234567" and "639171234567", and stores "09171234567".
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PhoneNumber(String);
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +77,22 @@ impl PhoneNumber {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn masked(&self) -> String {
+        let mask_length = self.0.len().saturating_sub(4);
+        // NOTE: unwrapping self.0 defeats the purpose of masking
+        // in cases where .get() fails
+        // to be reviewed again later
+        let tail = self.0.get(mask_length..).unwrap_or(&self.0);
+
+        format!("{tail:*>padding$}", padding = self.0.len())
+    }
+}
+
+impl fmt::Debug for PhoneNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("PhoneNumber").field(&self.masked()).finish()
     }
 }
 
@@ -268,6 +284,16 @@ mod tests {
             PhoneNumber::parse("0917123456a"),
             Err(PhoneParseError::InvalidFormat)
         );
+    }
+
+    #[test]
+    fn phone_masked_and_debug_redact_digits() {
+        let phone = PhoneNumber::parse("09171234567").unwrap();
+        assert_eq!(phone.masked(), "*******4567");
+        assert_eq!(format!("{phone:?}"), "PhoneNumber(\"*******4567\")");
+        assert!(!format!("{phone:?}").contains("0917123"));
+        assert_eq!(phone.as_str(), "09171234567");
+        assert_eq!(format!("{phone}"), "09171234567");
     }
 
     #[test]

@@ -62,6 +62,15 @@ pub fn create_promo(conn: &mut Connection, new_promo: NewPromo) -> Result<Promo,
     let id = PromoId::new(tx.last_insert_rowid());
     tx.commit()?;
 
+    tracing::info!(
+        promo_id = id.get(),
+        brand = ?valid.brand,
+        code = valid.code.as_str(),
+        load_amount_cents = valid.load_amount.cents(),
+        status = ?valid.status,
+        "eload promo created",
+    );
+
     Ok(Promo {
         id,
         brand: valid.brand,
@@ -106,6 +115,16 @@ pub fn update_promo(conn: &mut Connection, promo: Promo) -> Result<Promo, ELoadO
     }
 
     tx.commit()?;
+
+    tracing::info!(
+        promo_id = valid.id.get(),
+        brand = ?valid.brand,
+        code = valid.code.as_str(),
+        load_amount_cents = valid.load_amount.cents(),
+        status = ?valid.status,
+        "eload promo updated",
+    );
+
     Ok(valid)
 }
 
@@ -201,6 +220,13 @@ pub fn set_markup(
     )?;
 
     tx.commit()?;
+
+    tracing::info!(
+        network = ?network,
+        markup_bp = valid.basis_point(),
+        "eload markup updated",
+    );
+
     Ok(valid)
 }
 
