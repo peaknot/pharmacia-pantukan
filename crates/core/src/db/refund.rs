@@ -99,6 +99,15 @@ pub fn create_refund(
 
     tx.commit()?;
 
+    tracing::info!(
+        refund_id = refund_id.get(),
+        sale_id = planned.sale_id.get(),
+        lines = planned.lines.len(),
+        refund_total_cents = planned.total.cents(),
+        reason_len = planned.reason.len(),
+        "refund created",
+    );
+
     Ok(Refund {
         id: refund_id,
         sale_id: planned.sale_id,

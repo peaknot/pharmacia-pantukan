@@ -74,6 +74,17 @@ pub fn receive_stock_batch(
     let id = BatchId::new(tx.last_insert_rowid());
     tx.commit()?;
 
+    let expiry_str = format_expiry(valid.expiry);
+    tracing::info!(
+        batch_id = id.get(),
+        product_id = valid.product_id.get(),
+        qty_received = valid.qty_received,
+        total_cost_cents = valid.total_cost.cents(),
+        unit_cost_cents = unit_cost.cents(),
+        expiry = expiry_str.as_str(),
+        "stock batch received",
+    );
+
     Ok(StockBatch {
         id,
         product_id: valid.product_id,
@@ -132,7 +143,21 @@ pub fn discard_expired_batch(
     )?;
 
     tx.commit()?;
+
+    let expiry_str = format_expiry(discarded_batch.expiry);
+    tracing::info!(
+        batch_id = discarded_batch.id.get(),
+        product_id = discarded_batch.product_id.get(),
+        qty_discarded = discard_info.qty,
+        expiry = expiry_str.as_str(),
+        "expired batch discarded",
+    );
+
     Ok(discarded_batch)
+}
+
+fn format_expiry(expiry: Option<NaiveDate>) -> String {
+    expiry.map_or_else(|| "none".to_owned(), |d| d.to_string())
 }
 
 pub(super) fn load_batches_for_product(
