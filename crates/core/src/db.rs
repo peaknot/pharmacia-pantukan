@@ -15,6 +15,7 @@ pub use backup::{
 };
 
 use rusqlite::Connection;
+use std::io;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -26,7 +27,7 @@ pub enum DbError {
     Io {
         path: PathBuf,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     #[error("database path is not valid UTF-8: {}", .0.display())]
     NonUtf8Path(PathBuf),
@@ -45,7 +46,14 @@ pub fn open(path: impl AsRef<Path>) -> Result<Connection, DbError> {
     let mut conn = Connection::open(path)?;
     configure(&mut conn)?;
 
-    migrations::migrate_file(&mut conn, path, chrono::Utc::now())?;
+    let schema_version = migrations::migrate_file(&mut conn, path, chrono::Utc::now())?;
+    let path_str = path.display().to_string();
+    tracing::info!(
+        mode = "file",
+        path = path_str.as_str(),
+        schema_version,
+        "database opened",
+    );
 
     Ok(conn)
 }
@@ -54,7 +62,13 @@ pub fn open_in_memory() -> Result<Connection, DbError> {
     let mut conn = Connection::open_in_memory()?;
     configure(&mut conn)?;
 
-    migrations::migrate(&mut conn)?;
+    let schema_version = migrations::migrate(&mut conn)?;
+    tracing::info!(
+        mode = "in_memory",
+        path = ":memory:",
+        schema_version,
+        "database opened",
+    );
 
     Ok(conn)
 }
