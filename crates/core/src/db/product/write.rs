@@ -31,6 +31,15 @@ pub fn create_product(
     let id = ProductId::new(tx.last_insert_rowid());
     tx.commit()?;
 
+    tracing::info!(
+        product_id = id.get(),
+        category = ?kind,
+        status = ?valid.status,
+        markup_bp = valid.markup.basis_point(),
+        has_price_override = valid.price_override.is_some(),
+        "product created",
+    );
+
     Ok(Product {
         id,
         name: valid.name,
@@ -90,5 +99,15 @@ pub fn update_product(conn: &mut Connection, product: Product) -> Result<Product
     }
 
     tx.commit()?;
+
+    tracing::info!(
+        product_id = valid.id.get(),
+        category = ?kind,
+        status = ?valid.status,
+        markup_bp = valid.markup.basis_point(),
+        has_price_override = valid.price_override.is_some(),
+        "product updated",
+    );
+
     Ok(valid)
 }

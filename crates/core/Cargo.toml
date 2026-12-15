@@ -7,3 +7,7 @@ edition.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 rusqlite.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tracing-subscriber.workspace = true

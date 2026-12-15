@@ -41,6 +41,7 @@ pub fn complete_sale(
         )?);
     }
 
+    let batch_deductions = deductions.len();
     if !deductions.is_empty() {
         let mut insert_batch_stmt = tx.prepare(
             "INSERT INTO goods_line_batch (sale_id, product_id, batch_id, qty)
@@ -56,6 +57,15 @@ pub fn complete_sale(
 
     update_sale_status(&tx, sale_id, &completed.status)?;
     tx.commit()?;
+
+    tracing::info!(
+        sale_id = sale_id.get(),
+        total_cents = sale::compute_total(&completed).cents(),
+        goods_lines = completed.goods.len(),
+        load_lines = completed.loads.len(),
+        batch_deductions,
+        "sale completed",
+    );
 
     Ok(completed)
 }

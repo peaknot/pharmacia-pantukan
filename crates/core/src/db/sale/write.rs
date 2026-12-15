@@ -26,6 +26,8 @@ pub fn create_sale(conn: &mut Connection, now: DateTime<Utc>) -> Result<Sale, Db
     let id = SaleId::new(tx.last_insert_rowid());
     tx.commit()?;
 
+    tracing::info!(sale_id = id.get(), "sale created");
+
     Ok(Sale {
         id,
         created_at: now,
@@ -180,6 +182,23 @@ pub fn add_load(
     }
 
     tx.commit()?;
+
+    let added = updated.loads.last().expect("added load line must exist");
+    let kind_label = match added.kind {
+        LoadKind::Regular { .. } => "regular",
+        LoadKind::Promo(_) => "promo",
+    };
+    let masked_recipient = added.recipient.masked();
+    tracing::info!(
+        sale_id = sale_id.get(),
+        line_id = added.id.get(),
+        brand = ?added.brand,
+        kind = kind_label,
+        price_cents = added.price.cents(),
+        recipient = masked_recipient.as_str(),
+        "eload line added",
+    );
+
     Ok(updated)
 }
 
@@ -198,6 +217,13 @@ pub fn remove_load(
     )?;
 
     tx.commit()?;
+
+    tracing::info!(
+        sale_id = sale_id.get(),
+        line_id = line_id.get(),
+        "eload line removed",
+    );
+
     Ok(updated)
 }
 
@@ -218,6 +244,7 @@ pub fn resolve_load(
         .find(|line| line.id == line_id)
         .expect("resolved load line must exist");
     let (status_str, resolved_at, reference) = sql_types::load_status_to_sql(&resolved.status);
+    let has_reference = reference.is_some();
 
     tx.execute(
         "UPDATE eload_line SET status = ?1, resolved_at = ?2, reference = ?3 WHERE sale_id = ?4 AND line_no = ?5",
@@ -225,15 +252,28 @@ pub fn resolve_load(
     )?;
 
     tx.commit()?;
+
+    tracing::info!(
+        sale_id = sale_id.get(),
+        line_id = line_id.get(),
+        outcome = status_str,
+        has_reference,
+        "eload line resolved",
+    );
+
     Ok(updated)
 }
 
 pub fn pause_sale(conn: &mut Connection, sale_id: SaleId) -> Result<Sale, SaleOpError> {
-    transition_sale(conn, sale_id, sale::pause)
+    let updated = transition_sale(conn, sale_id, sale::pause)?;
+    tracing::info!(sale_id = sale_id.get(), "sale paused");
+    Ok(updated)
 }
 
 pub fn resume_sale(conn: &mut Connection, sale_id: SaleId) -> Result<Sale, SaleOpError> {
-    transition_sale(conn, sale_id, sale::resume)
+    let updated = transition_sale(conn, sale_id, sale::resume)?;
+    tracing::info!(sale_id = sale_id.get(), "sale resumed");
+    Ok(updated)
 }
 
 pub fn cancel_sale(
@@ -241,7 +281,9 @@ pub fn cancel_sale(
     sale_id: SaleId,
     now: DateTime<Utc>,
 ) -> Result<Sale, SaleOpError> {
-    transition_sale(conn, sale_id, |sale| sale::cancel(sale, now))
+    let updated = transition_sale(conn, sale_id, |sale| sale::cancel(sale, now))?;
+    tracing::info!(sale_id = sale_id.get(), "sale cancelled");
+    Ok(updated)
 }
 
 fn transition_sale(
