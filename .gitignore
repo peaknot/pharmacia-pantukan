@@ -4,3 +4,4 @@
 *.db-shm
 pharmacia.conf
 pharmacia.conf.tmp
+/docs
