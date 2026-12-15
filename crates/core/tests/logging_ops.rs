@@ -239,6 +239,8 @@ fn full_lifecycle_emits_structured_events_and_redacts_sensitive_fields() {
         create_manual_backup(&conn, &backups_dir, local_now).unwrap();
     });
 
+    assert!(logs.contains("schema_migration"));
+    assert!(logs.contains("db_path="));
     assert!(logs.contains("applying schema migration"));
     assert!(logs.contains("version=1"));
     assert!(logs.contains("database opened"));
@@ -342,8 +344,16 @@ fn failed_mutations_stay_silent_while_migration_and_backup_failures_log_errors()
     assert!(!logs.contains("sale completed"));
     assert!(
         logs.contains("ERROR")
-            && logs.contains("schema migration failed")
+            && logs.contains("schema_migration")
             && logs.contains("version=99")
+            && logs.contains("error=database schema version 99 is newer than supported version 1"),
+        "unexpected migration error log:\n{logs}"
     );
-    assert!(logs.contains("ERROR") && logs.contains("backup failed"));
+    assert!(
+        logs.contains("ERROR")
+            && logs.contains("create_manual_backup")
+            && logs.contains("dest=")
+            && logs.contains("error=database file error"),
+        "unexpected backup error log:\n{logs}"
+    );
 }
