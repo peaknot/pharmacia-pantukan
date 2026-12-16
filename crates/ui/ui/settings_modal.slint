@@ -146,6 +146,29 @@ export component SettingsModal inherits ModalFrame {
             }
         }
 
+        SettingGroup {
+            label: "Logs";
+            hint: "Daily diagnostic logs roll at local midnight and keep the last 30 days.";
+
+            Rectangle {
+                background: Theme.surface-alt;
+                border-color: Theme.border;
+                border-width: 1px;
+                border-radius: 6px;
+                height: log-dir-label.preferred-height + 16px;
+
+                log-dir-label := Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: SettingsState.log-dir-text != "" ? SettingsState.log-dir-text : "logs/";
+                    wrap: word-wrap;
+                    font-size: 0.75rem;
+                    color: Theme.ink-2;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
         if SettingsState.error-text != "" : ErrorBox {
             text: SettingsState.error-text;
         }
