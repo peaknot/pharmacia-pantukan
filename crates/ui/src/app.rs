@@ -227,21 +227,21 @@ fn bind_app_actions(ui: &MainWindow, ctx: AppContext) {
                 let mut c = ctx.sales_ctrl.borrow_mut();
                 match c.refresh() {
                     Ok(()) => sync_sales_ui(&ui, &c, &ctx.sales_models),
-                    Err(err) => show_sales_error(&ui, &err.to_string()),
+                    Err(err) => show_sales_db_error(&ui, &err),
                 }
             }
             AppScreen::Pos => {
                 let mut c = ctx.pos_ctrl.borrow_mut();
                 match c.refresh() {
                     Ok(()) => sync_pos_ui(&ui, &c, &ctx.pos_models),
-                    Err(err) => show_pos_error(&ui, &err.to_string()),
+                    Err(err) => show_pos_db_error(&ui, &err),
                 }
             }
             AppScreen::Inventory => {
                 let mut c = ctx.inv_ctrl.borrow_mut();
                 match c.refresh() {
                     Ok(()) => sync_inventory_ui(&ui, &c, &ctx.inv_models),
-                    Err(err) => show_inventory_error(&ui, &err.to_string()),
+                    Err(err) => show_inventory_db_error(&ui, &err),
                 }
             }
             AppScreen::Eload => {
@@ -251,7 +251,7 @@ fn bind_app_actions(ui: &MainWindow, ctx: AppContext) {
                         sync_eload_ui(&ui, &c, &ctx.eload_models);
                         sync_eload_markup_inputs(&ui, &c);
                     }
-                    Err(err) => show_eload_error(&ui, &err.to_string()),
+                    Err(err) => show_eload_db_error(&ui, &err),
                 }
             }
         }
@@ -279,7 +279,7 @@ fn bind_pos_actions(
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
             if let Err(err) = c.clear_filters() {
-                show_pos_error(&ui, &err.to_string());
+                show_pos_db_error(&ui, &err);
                 return;
             }
             let state = ui.global::<PosState>();
@@ -556,7 +556,7 @@ fn bind_pos_actions(
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
             if let Err(err) = c.refresh() {
-                show_pos_error(&ui, &err.to_string());
+                show_pos_db_error(&ui, &err);
                 return;
             }
             sync_pos_ui(&ui, &c, &models);
@@ -664,7 +664,7 @@ fn bind_inventory_actions(
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
             if let Err(err) = c.clear_filters() {
-                show_inventory_error(&ui, &err.to_string());
+                show_inventory_db_error(&ui, &err);
                 return;
             }
             let state = ui.global::<InventoryState>();
@@ -896,6 +896,7 @@ fn bind_inventory_actions(
     }
 }
 
+#[tracing::instrument(skip_all, fields(screen = "pos"))]
 fn run_pos_db(
     ui_w: &Weak<MainWindow>,
     ctrl: &RefCell<PosController>,
@@ -906,7 +907,7 @@ fn run_pos_db(
     let mut c = ctrl.borrow_mut();
     match op(&mut c) {
         Ok(()) => sync_pos_ui(&ui, &c, models),
-        Err(err) => show_pos_error(&ui, &err.to_string()),
+        Err(err) => show_pos_db_error(&ui, &err),
     }
 }
 
@@ -983,9 +984,16 @@ fn show_pos_banner(ui: &MainWindow, tone: BadgeTone, text: impl Into<SharedStrin
 }
 
 fn show_pos_error(ui: &MainWindow, message: &str) {
+    tracing::debug!(screen = "pos", message, "ui action rejected");
     show_pos_banner(ui, BadgeTone::Danger, message);
 }
 
+fn show_pos_db_error(ui: &MainWindow, err: &DbError) {
+    tracing::error!(screen = "pos", error = %err, "ui database operation failed");
+    show_pos_banner(ui, BadgeTone::Danger, err.to_string());
+}
+
+#[tracing::instrument(skip_all, fields(screen = "inventory"))]
 fn run_inventory_query(
     ui_w: &Weak<MainWindow>,
     ctrl: &RefCell<InventoryController>,
@@ -996,7 +1004,7 @@ fn run_inventory_query(
     let mut c = ctrl.borrow_mut();
     match op(&mut c) {
         Ok(()) => sync_inventory_ui(&ui, &c, models),
-        Err(err) => show_inventory_error(&ui, &err.to_string()),
+        Err(err) => show_inventory_db_error(&ui, &err),
     }
 }
 
@@ -1012,10 +1020,20 @@ fn sync_inventory_ui(ui: &MainWindow, ctrl: &InventoryController, models: &Inven
     state.set_detail(snap.detail);
 }
 
-fn show_inventory_error(ui: &MainWindow, message: &str) {
+fn show_inventory_banner_danger(ui: &MainWindow, message: impl Into<SharedString>) {
     let state = ui.global::<InventoryState>();
     state.set_banner_tone(BadgeTone::Danger);
     state.set_banner_text(message.into());
+}
+
+fn show_inventory_error(ui: &MainWindow, message: &str) {
+    tracing::debug!(screen = "inventory", message, "ui action rejected");
+    show_inventory_banner_danger(ui, message);
+}
+
+fn show_inventory_db_error(ui: &MainWindow, err: &DbError) {
+    tracing::error!(screen = "inventory", error = %err, "ui database operation failed");
+    show_inventory_banner_danger(ui, err.to_string());
 }
 
 fn write_product_form(state: &InventoryState<'_>, values: &ProductFormValues) {
@@ -1076,7 +1094,7 @@ fn bind_eload_actions(
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
             if let Err(err) = c.clear_filters() {
-                show_eload_error(&ui, &err.to_string());
+                show_eload_db_error(&ui, &err);
                 return;
             }
             let state = ui.global::<ELoadState>();
@@ -1250,6 +1268,7 @@ fn save_network_markup(
     }
 }
 
+#[tracing::instrument(skip_all, fields(screen = "eload"))]
 fn run_eload_query(
     ui_w: &Weak<MainWindow>,
     ctrl: &RefCell<ELoadController>,
@@ -1260,7 +1279,7 @@ fn run_eload_query(
     let mut c = ctrl.borrow_mut();
     match op(&mut c) {
         Ok(()) => sync_eload_ui(&ui, &c, models),
-        Err(err) => show_eload_error(&ui, &err.to_string()),
+        Err(err) => show_eload_db_error(&ui, &err),
     }
 }
 
@@ -1291,7 +1310,13 @@ fn show_eload_banner(ui: &MainWindow, tone: BadgeTone, text: impl Into<SharedStr
 }
 
 fn show_eload_error(ui: &MainWindow, message: &str) {
+    tracing::debug!(screen = "eload", message, "ui action rejected");
     show_eload_banner(ui, BadgeTone::Danger, message);
+}
+
+fn show_eload_db_error(ui: &MainWindow, err: &DbError) {
+    tracing::error!(screen = "eload", error = %err, "ui database operation failed");
+    show_eload_banner(ui, BadgeTone::Danger, err.to_string());
 }
 
 fn write_promo_form(state: &ELoadState<'_>, values: &PromoFormValues, price_preview: SharedString) {
@@ -1344,7 +1369,7 @@ fn bind_sales_actions(
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
             if let Err(err) = c.clear_filters() {
-                show_sales_error(&ui, &err.to_string());
+                show_sales_db_error(&ui, &err);
                 return;
             }
             let state = ui.global::<SalesState>();
@@ -1448,7 +1473,7 @@ fn bind_sales_actions(
                     {
                         let mut pos = pos_ctrl.borrow_mut();
                         if let Err(err) = pos.refresh() {
-                            show_sales_error(&ui, &err.to_string());
+                            show_sales_db_error(&ui, &err);
                         } else {
                             sync_pos_ui(&ui, &pos, &pos_models);
                         }
@@ -1456,7 +1481,7 @@ fn bind_sales_actions(
                     {
                         let mut inv = inv_ctrl.borrow_mut();
                         if let Err(err) = inv.refresh() {
-                            show_sales_error(&ui, &err.to_string());
+                            show_sales_db_error(&ui, &err);
                         } else {
                             sync_inventory_ui(&ui, &inv, &inv_models);
                         }
@@ -1514,6 +1539,7 @@ fn step_sales_draft(
     }
 }
 
+#[tracing::instrument(skip_all, fields(screen = "sales"))]
 fn run_sales_query(
     ui_w: &Weak<MainWindow>,
     ctrl: &RefCell<SalesController>,
@@ -1524,7 +1550,7 @@ fn run_sales_query(
     let mut c = ctrl.borrow_mut();
     match op(&mut c) {
         Ok(()) => sync_sales_ui(&ui, &c, models),
-        Err(err) => show_sales_error(&ui, &err.to_string()),
+        Err(err) => show_sales_db_error(&ui, &err),
     }
 }
 
@@ -1559,7 +1585,13 @@ fn show_sales_banner(ui: &MainWindow, tone: BadgeTone, text: impl Into<SharedStr
 }
 
 fn show_sales_error(ui: &MainWindow, message: &str) {
+    tracing::debug!(screen = "sales", message, "ui action rejected");
     show_sales_banner(ui, BadgeTone::Danger, message);
+}
+
+fn show_sales_db_error(ui: &MainWindow, err: &DbError) {
+    tracing::error!(screen = "sales", error = %err, "ui database operation failed");
+    show_sales_banner(ui, BadgeTone::Danger, err.to_string());
 }
 
 pub fn bind_settings(ui: &MainWindow, settings_path: PathBuf) {
@@ -1572,7 +1604,11 @@ pub fn bind_settings(ui: &MainWindow, settings_path: PathBuf) {
         let state = ui.global::<SettingsState>();
         match settings::save(&settings_path, &current) {
             Ok(()) => state.set_error_text(SharedString::default()),
-            Err(err) => state.set_error_text(err.to_string().into()),
+            Err(err) => {
+                let path_str = settings_path.display().to_string();
+                tracing::error!(path = path_str.as_str(), error = %err, "settings save failed");
+                state.set_error_text(err.to_string().into());
+            }
         }
     });
 }
@@ -1580,6 +1616,7 @@ pub fn bind_settings(ui: &MainWindow, settings_path: PathBuf) {
 pub struct DatabaseSettingsConfig {
     pub conn: SharedConn,
     pub db_label: SharedString,
+    pub log_dir_label: SharedString,
     pub backups_dir: Option<PathBuf>,
     pub initial_warning: Option<SharedString>,
     pub clock: Clock,
@@ -1603,13 +1640,17 @@ pub fn run_manual_backup(
             BadgeTone::Good,
             slint::format!("Saved backup to {}", path.display()),
         ),
-        Err(err) => (BadgeTone::Danger, slint::format!("Backup failed: {err}")),
+        Err(err) => {
+            tracing::error!(screen = "settings", error = %err, "ui database operation failed");
+            (BadgeTone::Danger, slint::format!("Backup failed: {err}"))
+        }
     }
 }
 
 pub fn bind_database_settings(ui: &MainWindow, cfg: DatabaseSettingsConfig) {
     let state = ui.global::<SettingsState>();
     state.set_db_path_text(cfg.db_label);
+    state.set_log_dir_text(cfg.log_dir_label);
     state.set_can_backup(cfg.backups_dir.is_some());
     if let Some(warning) = cfg.initial_warning {
         state.set_backup_status_tone(BadgeTone::Warn);
