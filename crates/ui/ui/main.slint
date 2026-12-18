@@ -1,3 +1,4 @@
+import "fonts/AdwaitaSans-Regular.ttf";
 import { Theme, ThemePreference, BadgeTone } from "theme.slint";
 import {
     LayoutMode,
@@ -102,6 +103,7 @@ export component MainWindow inherits Window {
     preferred-width: 1180px;
     preferred-height: 760px;
     background: Theme.bg;
+    default-font-family: "Adwaita Sans";
     default-font-size: Layout.text-size == TextSize.normal ? 0px
         : Layout.text-size == TextSize.large ? 14px
         : 16px;

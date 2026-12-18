@@ -374,7 +374,7 @@ export component ModalFrame inherits Rectangle {
                     }
 
                     if Layout.compact : IconButton {
-                        glyph: "✕";
+                        icon: @image-url("icons/close.svg");
                         label-accessible: "Close";
                         clicked => { root.escape(); }
                     }
