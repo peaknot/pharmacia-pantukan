@@ -170,6 +170,8 @@ pub(super) fn load_batches_for_product(
         .collect()
 }
 
+const BATCH_QUERY_CHUNK_SIZE: usize = 500;
+
 pub(super) fn load_batches_for_products(
     conn: &Connection,
     product_ids: &[ProductId],
@@ -178,19 +180,21 @@ pub(super) fn load_batches_for_products(
         return Ok(HashMap::new());
     }
 
-    let placeholders: Vec<String> = (1..=product_ids.len()).map(|i| format!("?{i}")).collect();
-    let sql = format!(
-        "{STOCK_BATCH_SELECT} WHERE product_id IN ({})",
-        placeholders.join(", ")
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let id_params: Vec<&dyn ToSql> = product_ids.iter().map(|id| id as &dyn ToSql).collect();
-    let rows = stmt.query_map(id_params.as_slice(), map_stock_batch_row)?;
-
     let mut grouped: HashMap<ProductId, Vec<StockBatch>> = HashMap::new();
-    for batch in rows {
-        let batch = batch?;
-        grouped.entry(batch.product_id).or_default().push(batch);
+    for chunk in product_ids.chunks(BATCH_QUERY_CHUNK_SIZE) {
+        let placeholders: Vec<String> = (1..=chunk.len()).map(|i| format!("?{i}")).collect();
+        let sql = format!(
+            "{STOCK_BATCH_SELECT} WHERE product_id IN ({})",
+            placeholders.join(", ")
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let id_params: Vec<&dyn ToSql> = chunk.iter().map(|id| id as &dyn ToSql).collect();
+        let rows = stmt.query_map(id_params.as_slice(), map_stock_batch_row)?;
+
+        for batch in rows {
+            let batch = batch?;
+            grouped.entry(batch.product_id).or_default().push(batch);
+        }
     }
     Ok(grouped)
 }
@@ -212,4 +216,61 @@ pub(super) fn map_stock_batch_row(row: &Row<'_>) -> rusqlite::Result<StockBatch>
         received_at: row.get(7)?,
         discarded,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::open_in_memory;
+    use crate::product::{Category, ProductStatus};
+
+    #[test]
+    fn load_batches_for_products_chunks_across_boundaries() {
+        assert_eq!(BATCH_QUERY_CHUNK_SIZE, 500);
+        let conn = open_in_memory().unwrap();
+        let now = Utc::now();
+        let expiry = NaiveDate::from_ymd_opt(2027, 6, 1).unwrap();
+
+        let mut ids = Vec::with_capacity(1_100);
+        for i in 1..=1_100usize {
+            conn.execute(
+                "INSERT INTO product (name, category, brand_name, strength, size, markup_bp, price_override_cents, status)
+                 VALUES (?1, ?2, NULL, NULL, NULL, 5000, NULL, ?3)",
+                params![
+                    format!("Item {i:04}"),
+                    Category::Misc.kind(),
+                    ProductStatus::Active
+                ],
+            )
+            .unwrap();
+            let pid = ProductId::new(conn.last_insert_rowid());
+            ids.push(pid);
+
+            if matches!(i, 1 | 500 | 501 | 1_000 | 1_001 | 1_050 | 1_100) {
+                let qty_on_hand = if i == 1_050 { 0 } else { 5 };
+                conn.execute(
+                    "INSERT INTO stock_batch (product_id, qty_received, qty_on_hand, total_cost_cents, unit_cost_cents, expiry_date, received_at)
+                     VALUES (?1, 10, ?2, 10000, 1000, ?3, ?4)",
+                    params![pid, qty_on_hand, expiry, now],
+                )
+                .unwrap();
+            }
+        }
+
+        assert!(load_batches_for_products(&conn, &[]).unwrap().is_empty());
+
+        let at_500 = load_batches_for_products(&conn, &ids[..500]).unwrap();
+        assert_eq!(at_500.len(), 2);
+        assert!(at_500.contains_key(&ids[0]));
+        assert!(at_500.contains_key(&ids[499]));
+
+        let at_501 = load_batches_for_products(&conn, &ids[..501]).unwrap();
+        assert_eq!(at_501.len(), 3);
+        assert!(at_501.contains_key(&ids[500]));
+
+        let all = load_batches_for_products(&conn, &ids).unwrap();
+        assert_eq!(all.len(), 7);
+        assert_eq!(all[&ids[1_049]][0].qty_on_hand, 0);
+        assert_eq!(all[&ids[1_049]][0].unit_cost, PriceCents::from_cents(1_000));
+    }
 }

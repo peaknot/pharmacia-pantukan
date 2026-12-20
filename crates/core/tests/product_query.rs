@@ -1744,3 +1744,38 @@ fn restocking_expired_product_updates_next_expiry_keeps_expired_filter_until_dis
     .unwrap();
     assert_eq!(ids_of(&expired_with_undated), vec![undated_restock]);
 }
+
+#[test]
+fn list_products_across_chunk_boundaries_preserves_out_of_stock_reference_price() {
+    let conn = open_in_memory().unwrap();
+    let today = today_ref();
+    let mut target_id = None;
+
+    for i in 1..=1_100usize {
+        let pid = insert_product(
+            &conn,
+            &format!("Product {i:04}"),
+            None,
+            pct("50"),
+            None,
+            &Category::Misc,
+            ProductStatus::Active,
+        );
+        if i == 1_050 {
+            target_id = Some(pid);
+            insert_batch(&conn, pid, 10, 0, cents("10.00"), Some(date(2027, 6, 1)));
+        } else if i % 3 == 0 {
+            insert_batch(&conn, pid, 20, 12, cents("8.00"), Some(date(2027, 6, 1)));
+        }
+    }
+
+    let target_id = target_id.expect("target product #1050 inserted");
+    let items = list_products(&conn, &ProductFilter::default(), today).unwrap();
+    assert_eq!(items.len(), 1_100);
+
+    let item = &items[1_049];
+    assert_eq!(item.product.id, target_id);
+    assert_eq!(item.on_hand, 0);
+    assert_eq!(item.unit_cost, Some(cents("10.00")));
+    assert_eq!(item.price, Some(cents("15.00")));
+}
