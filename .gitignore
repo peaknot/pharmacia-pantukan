@@ -9,3 +9,6 @@ pharmacia.conf.tmp
 /docs
 *.log
 /logs
+*.jks
+*.keystore
+release.env
