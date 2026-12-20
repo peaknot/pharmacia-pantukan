@@ -15,7 +15,25 @@ use crate::paths::{AppDirs, Platform};
 use crate::pos::PosController;
 use crate::sales::SalesController;
 use crate::time::Clock;
-use crate::{AlreadyRunningWindow, MainWindow, demo, settings};
+use crate::{AlreadyRunningWindow, MainWindow, demo, scale, settings};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SeedMode {
+    #[default]
+    None,
+    Demo,
+    Scale,
+}
+
+impl SeedMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Demo => "demo",
+            Self::Scale => "scale",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DbTarget {
@@ -28,7 +46,7 @@ pub struct StartupOptions {
     pub db: DbTarget,
     pub settings: PathBuf,
     pub logs_dir: Option<PathBuf>,
-    pub seed_demo: bool,
+    pub seed: SeedMode,
 }
 
 impl StartupOptions {
@@ -37,7 +55,7 @@ impl StartupOptions {
             db: DbTarget::File(dirs.default_db_path()),
             settings: dirs.default_settings_path(),
             logs_dir: Some(dirs.default_logs_dir()),
-            seed_demo: false,
+            seed: SeedMode::None,
         }
     }
 }
@@ -94,7 +112,7 @@ pub fn run_app(opts: StartupOptions) -> Result<(), StartupError> {
         db_path = db_path_str.as_str(),
         settings_path = settings_path_str.as_str(),
         logs_dir = logs_dir_str.as_str(),
-        seed_demo = opts.seed_demo,
+        seed_mode = opts.seed.as_str(),
         "app starting",
     );
 
@@ -173,8 +191,14 @@ fn run_inner(
         DbTarget::File(path) => db::open(path).map_err(fatal)?,
     };
 
-    if opts.seed_demo {
-        demo::seed_demo_if_empty_with_clock(&mut conn, clock).map_err(fatal)?;
+    match opts.seed {
+        SeedMode::None => {}
+        SeedMode::Demo => {
+            demo::seed_demo_if_empty_with_clock(&mut conn, clock).map_err(fatal)?;
+        }
+        SeedMode::Scale => {
+            scale::seed_scale_if_empty_with_clock(&mut conn, clock).map_err(fatal)?;
+        }
     }
 
     let (db_label, backups_dir, backup_warning) = match &opts.db {
@@ -296,7 +320,7 @@ mod tests {
                 db: DbTarget::File(PathBuf::from("/os/data/pharmacia-pantukan/pharmacia.db")),
                 settings: PathBuf::from("/os/cfg/pharmacia-pantukan/pharmacia.conf"),
                 logs_dir: Some(PathBuf::from("/os/data/pharmacia-pantukan/logs")),
-                seed_demo: false,
+                seed: SeedMode::None,
             }
         );
 
@@ -314,7 +338,7 @@ mod tests {
                 logs_dir: Some(PathBuf::from(
                     "/data/user/0/com.pharmacia.pantukan/files/logs"
                 )),
-                seed_demo: false,
+                seed: SeedMode::None,
             }
         );
     }

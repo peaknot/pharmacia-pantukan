@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use pharmacia_ui::paths::{self, AppDirs};
 use pharmacia_ui::settings;
-use pharmacia_ui::startup::{self, DbTarget, StartupOptions};
+use pharmacia_ui::startup::{self, DbTarget, SeedMode, StartupOptions};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CliAction {
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
 }
 
 fn help_text() -> &'static str {
-    "Usage: pharmacia-pantukan [--db <path> | --in-memory] [--settings <path>] [--log-dir <path>] [--seed-demo] [--help]"
+    "Usage: pharmacia-pantukan [--db <path> | --in-memory] [--settings <path>] [--log-dir <path>] [--seed-demo | --seed-scale] [--help]"
 }
 
 fn parse_args<I, S>(
@@ -78,6 +78,7 @@ where
     let mut log_dir: Option<PathBuf> = None;
     let mut in_memory = false;
     let mut seed_demo = false;
+    let mut seed_scale = false;
 
     let mut iter = args.into_iter().map(Into::into);
     while let Some(arg) = iter.next() {
@@ -89,6 +90,7 @@ where
             "-h" | "--help" => return Ok(CliAction::Help),
             "--in-memory" => in_memory = true,
             "--seed-demo" => seed_demo = true,
+            "--seed-scale" => seed_scale = true,
             "--db" => {
                 let value = iter
                     .next()
@@ -144,8 +146,21 @@ where
     if in_memory && db_path.is_some() {
         return Err("cannot combine --db and --in-memory".to_owned());
     }
+    if seed_demo && seed_scale {
+        return Err("cannot combine --seed-demo and --seed-scale".to_owned());
+    }
 
     let explicit_db = db_path.or(env_db);
+    if seed_scale && !in_memory && explicit_db.is_none() {
+        return Err("--seed-scale requires --in-memory or an explicit --db".to_owned());
+    }
+    let seed = if seed_scale {
+        SeedMode::Scale
+    } else if seed_demo {
+        SeedMode::Demo
+    } else {
+        SeedMode::None
+    };
     let logs_dir = paths::resolve_logs_dir(
         log_dir,
         env_log_dir,
@@ -174,7 +189,7 @@ where
         db,
         settings,
         logs_dir,
-        seed_demo,
+        seed,
     }))
 }
 
@@ -199,7 +214,7 @@ mod tests {
                 db: DbTarget::File(PathBuf::from("/os/data/pharmacia-pantukan/pharmacia.db")),
                 settings: PathBuf::from("/os/cfg/pharmacia-pantukan/pharmacia.conf"),
                 logs_dir: Some(PathBuf::from("/os/data/pharmacia-pantukan/logs")),
-                seed_demo: false,
+                seed: SeedMode::None,
             }))
         );
 
@@ -209,7 +224,7 @@ mod tests {
                 db: DbTarget::File(PathBuf::from("data/env.db")),
                 settings: PathBuf::from("data/pharmacia.conf"),
                 logs_dir: Some(PathBuf::from("data/logs")),
-                seed_demo: false,
+                seed: SeedMode::None,
             }))
         );
 
@@ -225,7 +240,7 @@ mod tests {
                 db: DbTarget::File(PathBuf::from("custom.db")),
                 settings: PathBuf::from("env.conf"),
                 logs_dir: Some(PathBuf::from("/env/logs")),
-                seed_demo: false,
+                seed: SeedMode::None,
             }))
         );
 
@@ -246,7 +261,7 @@ mod tests {
                 db: DbTarget::File(PathBuf::from("inline.db")),
                 settings: PathBuf::from("/tmp/ui.conf"),
                 logs_dir: Some(PathBuf::from("/tmp/logs")),
-                seed_demo: true,
+                seed: SeedMode::Demo,
             }))
         );
 
@@ -262,7 +277,7 @@ mod tests {
                 db: DbTarget::InMemory,
                 settings: PathBuf::from("/os/cfg/pharmacia-pantukan/pharmacia.conf"),
                 logs_dir: None,
-                seed_demo: true,
+                seed: SeedMode::Demo,
             }))
         );
 
@@ -278,7 +293,7 @@ mod tests {
                 db: DbTarget::InMemory,
                 settings: PathBuf::from("/os/cfg/pharmacia-pantukan/pharmacia.conf"),
                 logs_dir: Some(PathBuf::from("/tmp/training-logs")),
-                seed_demo: false,
+                seed: SeedMode::None,
             }))
         );
 
@@ -288,7 +303,7 @@ mod tests {
                 db: DbTarget::File(PathBuf::from("/os/data/pharmacia-pantukan/pharmacia.db")),
                 settings: PathBuf::from("custom.conf"),
                 logs_dir: Some(PathBuf::from("/os/data/pharmacia-pantukan/logs")),
-                seed_demo: false,
+                seed: SeedMode::None,
             }))
         );
 
@@ -297,6 +312,68 @@ mod tests {
             Ok(CliAction::Help)
         );
         assert!(help_text().contains("--log-dir"));
+        assert!(help_text().contains("--seed-scale"));
+    }
+
+    #[test]
+    fn parse_args_guards_seed_scale_against_default_live_db() {
+        let dirs = test_dirs();
+
+        let err = parse_args(["--seed-scale"], None, None, None, &dirs).unwrap_err();
+        assert!(
+            err.contains("--seed-scale requires --in-memory or an explicit --db"),
+            "unexpected error: {err}"
+        );
+
+        let err =
+            parse_args(["--seed-demo", "--seed-scale", "--in-memory"], None, None, None, &dirs)
+                .unwrap_err();
+        assert!(
+            err.contains("cannot combine --seed-demo and --seed-scale"),
+            "unexpected error: {err}"
+        );
+
+        assert_eq!(
+            parse_args(["--in-memory", "--seed-scale"], None, None, None, &dirs),
+            Ok(CliAction::Run(StartupOptions {
+                db: DbTarget::InMemory,
+                settings: PathBuf::from("/os/cfg/pharmacia-pantukan/pharmacia.conf"),
+                logs_dir: None,
+                seed: SeedMode::Scale,
+            }))
+        );
+
+        assert_eq!(
+            parse_args(
+                ["--db", "/tmp/scale.db", "--seed-scale"],
+                None,
+                None,
+                None,
+                &dirs
+            ),
+            Ok(CliAction::Run(StartupOptions {
+                db: DbTarget::File(PathBuf::from("/tmp/scale.db")),
+                settings: PathBuf::from("/tmp/pharmacia.conf"),
+                logs_dir: Some(PathBuf::from("/tmp/logs")),
+                seed: SeedMode::Scale,
+            }))
+        );
+
+        assert_eq!(
+            parse_args(
+                ["--seed-scale"],
+                Some(PathBuf::from("/tmp/env-scale.db")),
+                None,
+                None,
+                &dirs,
+            ),
+            Ok(CliAction::Run(StartupOptions {
+                db: DbTarget::File(PathBuf::from("/tmp/env-scale.db")),
+                settings: PathBuf::from("/tmp/pharmacia.conf"),
+                logs_dir: Some(PathBuf::from("/tmp/logs")),
+                seed: SeedMode::Scale,
+            }))
+        );
     }
 
     #[test]

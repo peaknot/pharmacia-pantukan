@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use pharmacia_ui::startup::{DbTarget, StartupError, StartupOptions, run_app};
+use pharmacia_ui::startup::{DbTarget, SeedMode, StartupError, StartupOptions, run_app};
 
 #[test]
 fn run_app_logs_lifecycle_and_returns_fatal_error_on_invalid_db_path() {
@@ -18,7 +18,7 @@ fn run_app_logs_lifecycle_and_returns_fatal_error_on_invalid_db_path() {
         db: DbTarget::File(db_as_dir.clone()),
         settings: root.join("pharmacia.conf"),
         logs_dir: Some(logs_dir.clone()),
-        seed_demo: false,
+        seed: SeedMode::None,
     };
 
     let result = run_app(opts);

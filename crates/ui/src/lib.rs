@@ -17,6 +17,7 @@ pub mod logging;
 pub mod paths;
 pub mod pos;
 pub mod sales;
+pub mod scale;
 pub mod settings;
 pub mod startup;
 pub mod time;
