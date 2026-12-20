@@ -63,6 +63,7 @@ export global PosState {
     // Catalog filters
     in-out property <string> search-query;
     in-out property <int> category-index: 0;
+    in-out property <int> search-focus-token: 0;
     in property <[PosProductRow]> products: [
         {
             name: "Paracetamol",
@@ -185,6 +186,7 @@ export global PosState {
 export global PosActions {
     // Catalog
     callback search-edited(string);
+    callback submit-search();
     callback clear-filters();
     callback category-changed(int);
     callback add-product(int);
@@ -192,6 +194,7 @@ export global PosActions {
     // Goods cart
     callback increment-goods(int);
     callback decrement-goods(int);
+    callback edit-goods-qty(int, string);
     callback set-goods-qty(int, string);
     callback remove-goods(int);
 

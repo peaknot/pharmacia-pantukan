@@ -6,7 +6,12 @@ import { PosState, PosActions, PosModalKind } from "pos_globals.slint";
 export component AddLoadModal inherits ModalFrame {
     title: "Add E-Load";
     card-width: 520px;
+    focus-frame: false;
     escape => { PosActions.close-modal(); }
+
+    private property <int> amount-focus-token: 0;
+
+    init => { load-phone-input.focus(); }
 
     VerticalLayout {
         spacing: 12px;
@@ -29,6 +34,13 @@ export component AddLoadModal inherits ModalFrame {
                 horizontal-stretch: 1;
                 placeholder-text: "09XXXXXXXXX";
                 text <=> PosState.load-phone;
+                accepted => {
+                    if (PosState.load-is-promo) {
+                        PosActions.submit-load-form();
+                    } else {
+                        root.amount-focus-token += 1;
+                    }
+                }
             }
         }
 
@@ -57,6 +69,9 @@ export component AddLoadModal inherits ModalFrame {
         if !PosState.load-is-promo : VerticalLayout {
             spacing: 12px;
 
+            private property <int> watched-amount-focus: root.amount-focus-token;
+            changed watched-amount-focus => { load-amount-input.focus(); }
+
             FormRow {
                 label: "Amount (₱)";
 
@@ -65,6 +80,7 @@ export component AddLoadModal inherits ModalFrame {
                     placeholder-text: "e.g. 50";
                     text <=> PosState.load-amount;
                     edited(val) => { PosActions.load-amount-edited(val); }
+                    accepted => { PosActions.submit-load-form(); }
                 }
             }
 
@@ -178,7 +194,10 @@ export component AddLoadModal inherits ModalFrame {
 
 export component ResolveLoadModal inherits ModalFrame {
     title: "Mark E-Load Sent";
+    focus-frame: false;
     escape => { PosActions.close-modal(); }
+
+    init => { resolve-ref-input.focus(); }
 
     VerticalLayout {
         spacing: 12px;
@@ -197,6 +216,7 @@ export component ResolveLoadModal inherits ModalFrame {
                 horizontal-stretch: 1;
                 placeholder-text: "Optional SMS trace / ref";
                 text <=> PosState.resolve-reference;
+                accepted => { PosActions.confirm-mark-sent(); }
             }
         }
 

@@ -46,7 +46,7 @@ component RefundDraftRowItem inherits Rectangle {
 
                 AppButton {
                     text: "-";
-                    width: Layout.touch ? 44px : 34px;
+                    width: Layout.touch ? 44px : 36px;
                     enabled: root.data.can-decrement;
                     clicked => { SalesActions.decrement-refund-qty(root.index); }
                 }
@@ -60,7 +60,7 @@ component RefundDraftRowItem inherits Rectangle {
 
                 AppButton {
                     text: "+";
-                    width: Layout.touch ? 44px : 34px;
+                    width: Layout.touch ? 44px : 36px;
                     enabled: root.data.can-increment;
                     clicked => { SalesActions.increment-refund-qty(root.index); }
                 }
@@ -124,7 +124,7 @@ component RefundDraftRowItem inherits Rectangle {
 
             AppButton {
                 text: "-";
-                width: Layout.touch ? 44px : 34px;
+                width: Layout.touch ? 44px : 36px;
                 enabled: root.data.can-decrement;
                 clicked => { SalesActions.decrement-refund-qty(root.index); }
             }
@@ -138,7 +138,7 @@ component RefundDraftRowItem inherits Rectangle {
 
             AppButton {
                 text: "+";
-                width: Layout.touch ? 44px : 34px;
+                width: Layout.touch ? 44px : 36px;
                 enabled: root.data.can-increment;
                 clicked => { SalesActions.increment-refund-qty(root.index); }
             }
@@ -155,7 +155,10 @@ component RefundDraftRowItem inherits Rectangle {
 export component RefundModal inherits ModalFrame {
     title: "Issue Refund";
     card-width: 560px;
+    focus-frame: false;
     escape => { SalesActions.close-modal(); }
+
+    init => { refund-reason-input.focus(); }
 
     private property <length> est-row-h: Layout.compact ? 104px : 84px;
 
@@ -178,6 +181,7 @@ export component RefundModal inherits ModalFrame {
                 horizontal-stretch: 1;
                 placeholder-text: "Reason for refund (required)";
                 text <=> SalesState.refund-reason;
+                accepted => { SalesActions.submit-refund(); }
             }
         }
 

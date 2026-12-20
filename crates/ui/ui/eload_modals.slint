@@ -5,7 +5,10 @@ import { ELoadState, ELoadActions, ELoadModalKind } from "eload_globals.slint";
 
 export component PromoModal inherits ModalFrame {
     title: ELoadState.modal == ELoadModalKind.edit-promo ? "Edit Promo" : "New Promo";
+    focus-frame: false;
     escape => { ELoadActions.close-modal(); }
+
+    init => { promo-code-input.focus(); }
 
     VerticalLayout {
         spacing: 12px;
@@ -28,6 +31,7 @@ export component PromoModal inherits ModalFrame {
                 horizontal-stretch: 1;
                 placeholder-text: "e.g. GIGA50 or GO50";
                 text <=> ELoadState.form-code;
+                accepted => { ELoadActions.submit-promo-form(); }
             }
         }
 
@@ -38,6 +42,7 @@ export component PromoModal inherits ModalFrame {
                 horizontal-stretch: 1;
                 placeholder-text: "Optional, e.g. 5GB all-access, 3 days";
                 text <=> ELoadState.form-description;
+                accepted => { ELoadActions.submit-promo-form(); }
             }
         }
 
@@ -49,6 +54,7 @@ export component PromoModal inherits ModalFrame {
                 placeholder-text: "Wallet cost, e.g. 50.00";
                 text <=> ELoadState.form-load-amount;
                 edited(val) => { ELoadActions.form-load-amount-edited(val); }
+                accepted => { ELoadActions.submit-promo-form(); }
             }
         }
 

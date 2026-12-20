@@ -384,6 +384,7 @@ export component ELoadMarkupPane inherits Rectangle {
                             horizontal-stretch: 1;
                             placeholder-text: "0 to 100%";
                             text <=> ELoadState.smart-markup-input;
+                            accepted => { ELoadActions.save-smart-markup(); }
                         }
 
                         save-smart-markup-btn := PrimaryButton {
@@ -436,6 +437,7 @@ export component ELoadMarkupPane inherits Rectangle {
                             horizontal-stretch: 1;
                             placeholder-text: "0 to 100%";
                             text <=> ELoadState.globe-markup-input;
+                            accepted => { ELoadActions.save-globe-markup(); }
                         }
 
                         save-globe-markup-btn := PrimaryButton {

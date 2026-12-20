@@ -70,6 +70,7 @@ pub struct PosController {
     brand_promos: Vec<Promo>,
     current_sale: Option<Sale>,
     cart_products: HashMap<ProductId, SellableProduct>,
+    draft_goods_qty: HashMap<ProductId, String>,
     held_summaries: Vec<SaleSummary>,
     startup_banner: Option<(SharedString, BadgeTone)>,
     clock: Clock,
@@ -101,6 +102,7 @@ impl PosController {
             brand_promos: Vec::new(),
             current_sale: None,
             cart_products: HashMap::new(),
+            draft_goods_qty: HashMap::new(),
             held_summaries: Vec::new(),
             startup_banner: None,
             clock,
@@ -339,12 +341,92 @@ impl PosController {
         self.refresh().map_err(|e| e.to_string())
     }
 
+    pub fn has_goods_row(&self, row: usize) -> bool {
+        self.current_sale
+            .as_ref()
+            .is_some_and(|s| row < s.goods.len())
+    }
+
+    pub fn add_first_sellable_match(&mut self) -> Result<SharedString, String> {
+        if self.is_paused() {
+            return Err("Sale is paused; resume before editing.".to_owned());
+        }
+        if self.query.trim().is_empty() {
+            return Err("Type a product search before pressing Enter to add.".to_owned());
+        }
+        let Some((row, item)) = self
+            .catalog
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.sellable_on_hand > 0 && item.price.is_some())
+        else {
+            return Err("No sellable matching product to add.".to_owned());
+        };
+        let name = item.product.name.clone();
+        self.add_product_row(row)?;
+        Ok(slint::format!("Added {name}"))
+    }
+
+    pub fn edit_goods_row_qty_draft(&mut self, row: usize, raw: &str) {
+        let Some(sale) = self.current_sale.as_ref() else {
+            return;
+        };
+        let Some(line) = sale.goods.get(row) else {
+            return;
+        };
+        if raw == line.qty.to_string() {
+            self.draft_goods_qty.remove(&line.product_id);
+        } else {
+            self.draft_goods_qty.insert(line.product_id, raw.to_owned());
+        }
+    }
+
+    pub fn flush_goods_qty_drafts(&mut self) -> Result<(), String> {
+        if self.draft_goods_qty.is_empty() {
+            return Ok(());
+        }
+        let Some(sale) = self.current_sale.as_ref() else {
+            self.draft_goods_qty.clear();
+            return Ok(());
+        };
+        if sale.status == SaleStatus::Paused {
+            return Err("Sale is paused; resume before editing.".to_owned());
+        }
+        let sale_id = sale.id;
+        self.draft_goods_qty
+            .retain(|pid, _| sale.goods.iter().any(|g| g.product_id == *pid));
+        let pending: Vec<(ProductId, u32, String)> = sale
+            .goods
+            .iter()
+            .filter_map(|line| {
+                self.draft_goods_qty
+                    .get(&line.product_id)
+                    .map(|raw| (line.product_id, line.qty, raw.clone()))
+            })
+            .collect();
+        for (product_id, current_qty, raw) in pending {
+            let qty: u32 = raw
+                .trim()
+                .parse()
+                .ok()
+                .filter(|&n| n > 0)
+                .ok_or_else(|| "Quantity must be a whole number greater than zero.".to_owned())?;
+            if qty != current_qty {
+                self.apply_goods_qty(sale_id, product_id, qty)?;
+            }
+            self.draft_goods_qty.remove(&product_id);
+        }
+        Ok(())
+    }
+
     pub fn increment_goods_row(&mut self, row: usize) -> Result<(), String> {
         let (sale_id, product_id, qty) = self.goods_line_target(row)?;
         let next_qty = qty
             .checked_add(1)
             .ok_or_else(|| "Quantity overflow.".to_owned())?;
-        self.apply_goods_qty(sale_id, product_id, next_qty)
+        self.apply_goods_qty(sale_id, product_id, next_qty)?;
+        self.draft_goods_qty.remove(&product_id);
+        Ok(())
     }
 
     pub fn decrement_goods_row(&mut self, row: usize) -> Result<(), String> {
@@ -355,6 +437,7 @@ impl PosController {
                 remove_goods(&mut conn, sale_id, product_id).map_err(|e| e.to_string())?
             };
             self.current_sale = Some(updated);
+            self.draft_goods_qty.remove(&product_id);
             self.refresh().map_err(|e| e.to_string())
         } else {
             let updated = {
@@ -363,19 +446,23 @@ impl PosController {
                     .map_err(|e| e.to_string())?
             };
             self.current_sale = Some(updated);
+            self.draft_goods_qty.remove(&product_id);
             self.refresh().map_err(|e| e.to_string())
         }
     }
 
     pub fn set_goods_row_qty(&mut self, row: usize, qty_raw: &str) -> Result<(), String> {
         let (sale_id, product_id, _) = self.goods_line_target(row)?;
+        self.draft_goods_qty.insert(product_id, qty_raw.to_owned());
         let qty: u32 = qty_raw
             .trim()
             .parse()
             .ok()
             .filter(|&n| n > 0)
             .ok_or_else(|| "Quantity must be a whole number greater than zero.".to_owned())?;
-        self.apply_goods_qty(sale_id, product_id, qty)
+        self.apply_goods_qty(sale_id, product_id, qty)?;
+        self.draft_goods_qty.remove(&product_id);
+        Ok(())
     }
 
     pub fn remove_goods_row(&mut self, row: usize) -> Result<(), String> {
@@ -385,6 +472,7 @@ impl PosController {
             remove_goods(&mut conn, sale_id, product_id).map_err(|e| e.to_string())?
         };
         self.current_sale = Some(updated);
+        self.draft_goods_qty.remove(&product_id);
         self.refresh().map_err(|e| e.to_string())
     }
 
@@ -485,6 +573,7 @@ impl PosController {
     }
 
     pub fn hold_current_sale(&mut self) -> Result<(), String> {
+        self.flush_goods_qty_drafts()?;
         let sale = self
             .current_sale
             .as_ref()
@@ -558,11 +647,13 @@ impl PosController {
             cancel_sale(&mut conn, sale.id, now).map_err(|e| e.to_string())?;
         }
         self.current_sale = None;
+        self.draft_goods_qty.clear();
         self.cash_input.clear();
         self.refresh().map_err(|e| e.to_string())
     }
 
     pub fn complete_current_sale(&mut self) -> Result<SharedString, String> {
+        self.flush_goods_qty_drafts()?;
         let sale = self
             .current_sale
             .as_ref()
@@ -585,6 +676,7 @@ impl PosController {
         };
 
         self.current_sale = None;
+        self.draft_goods_qty.clear();
         self.cash_input.clear();
         self.refresh().map_err(|e| e.to_string())?;
 
@@ -641,11 +733,15 @@ impl PosController {
                             .unit_price
                             .checked_mul(line.qty)
                             .map_or_else(|| "Overflow".into(), |p| p.to_string().into());
+                        let qty_text = self
+                            .draft_goods_qty
+                            .get(&line.product_id)
+                            .map_or_else(|| slint::format!("{}", line.qty), |raw| raw.as_str().into());
                         CartGoodsRow {
                             name,
                             subtitle,
                             unit_price: line.unit_price.to_string().into(),
-                            qty_text: slint::format!("{}", line.qty),
+                            qty_text,
                             line_total,
                             can_increment,
                         }
@@ -807,6 +903,7 @@ impl PosController {
 
     fn park_current_sale(&mut self) -> Result<(), String> {
         let Some(sale) = self.current_sale.take() else {
+            self.draft_goods_qty.clear();
             return Ok(());
         };
         let mut conn = self.conn.borrow_mut();
@@ -819,6 +916,7 @@ impl PosController {
             }
             SaleStatus::Paused | SaleStatus::Completed { .. } | SaleStatus::Cancelled { .. } => {}
         }
+        self.draft_goods_qty.clear();
         Ok(())
     }
 
@@ -1464,5 +1562,95 @@ mod tests {
             );
             assert_eq!(ctrl.take_startup_banner(), None);
         }
+    }
+
+    #[test]
+    fn uncommitted_cart_qty_draft_flushes_on_complete_and_hold_and_rejects_invalid_text() {
+        let mut conn = open_in_memory().unwrap();
+        seed_demo_if_empty(&mut conn, fixed_now()).unwrap();
+        let shared = Rc::new(RefCell::new(conn));
+        let mut ctrl = PosController::with_clock(shared, fixed_now).unwrap();
+
+        let para_idx = ctrl
+            .snapshot()
+            .products
+            .iter()
+            .position(|p| p.name == "Paracetamol")
+            .unwrap();
+        ctrl.add_product_row(para_idx).unwrap();
+        assert_eq!(ctrl.snapshot().goods[0].qty_text, "1");
+
+        // Clearing the field mid-typing ("1" -> "") does not delete the row.
+        ctrl.edit_goods_row_qty_draft(0, "");
+        assert_eq!(ctrl.snapshot().goods.len(), 1);
+        assert_eq!(ctrl.snapshot().goods[0].qty_text, "");
+
+        // Completing without pressing Enter flushes "3" and deducts 3 units.
+        ctrl.edit_goods_row_qty_draft(0, "3");
+        let msg = ctrl.complete_current_sale().unwrap();
+        assert!(msg.contains("₱15.00"), "unexpected msg: {msg}");
+        let para_after = ctrl
+            .snapshot()
+            .products
+            .iter()
+            .find(|p| p.name == "Paracetamol")
+            .unwrap()
+            .sellable_text
+            .clone();
+        assert_eq!(para_after, "32");
+
+        // Holding flushes a valid uncommitted draft quantity.
+        let para_idx = ctrl
+            .snapshot()
+            .products
+            .iter()
+            .position(|p| p.name == "Paracetamol")
+            .unwrap();
+        ctrl.add_product_row(para_idx).unwrap();
+        ctrl.edit_goods_row_qty_draft(0, "2");
+        ctrl.hold_current_sale().unwrap();
+        let held = ctrl.snapshot();
+        assert!(held.is_paused);
+        assert_eq!(held.goods[0].qty_text, "2");
+        assert_eq!(held.total_text, "₱10.00");
+
+        // Invalid text blocks both complete and hold and keeps draft visible.
+        ctrl.resume_current_sale().unwrap();
+        ctrl.edit_goods_row_qty_draft(0, "abc");
+        assert!(ctrl.complete_current_sale().is_err());
+        assert!(ctrl.hold_current_sale().is_err());
+        assert_eq!(ctrl.snapshot().goods[0].qty_text, "abc");
+
+        // Over-stock text also blocks complete.
+        ctrl.edit_goods_row_qty_draft(0, "999");
+        assert!(ctrl.complete_current_sale().is_err());
+        assert_eq!(ctrl.snapshot().goods[0].qty_text, "999");
+
+        ctrl.cancel_current_sale().unwrap();
+        assert!(!ctrl.snapshot().has_active_sale);
+    }
+
+    #[test]
+    fn add_first_sellable_match_skips_out_of_stock_and_requires_non_empty_search() {
+        let mut conn = open_in_memory().unwrap();
+        seed_demo_if_empty(&mut conn, fixed_now()).unwrap();
+        let shared = Rc::new(RefCell::new(conn));
+        let mut ctrl = PosController::with_clock(shared, fixed_now).unwrap();
+
+        assert!(ctrl.add_first_sellable_match().is_err());
+
+        ctrl.set_query("mineral".into()).unwrap();
+        assert_eq!(
+            ctrl.add_first_sellable_match().unwrap_err(),
+            "No sellable matching product to add."
+        );
+
+        ctrl.set_query("para".into()).unwrap();
+        let msg = ctrl.add_first_sellable_match().unwrap();
+        assert!(msg.contains("Paracetamol"), "unexpected msg: {msg}");
+        let snap = ctrl.snapshot();
+        assert_eq!(snap.goods.len(), 1);
+        assert_eq!(snap.goods[0].name, "Paracetamol");
+        assert_eq!(snap.goods[0].qty_text, "1");
     }
 }

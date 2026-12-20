@@ -17,7 +17,7 @@ use crate::time::Clock;
 use crate::{
     AppActions, AppScreen, AppState, BadgeTone, BatchRow, CartGoodsRow, CartLoadRow,
     CompletedSaleRow, ELoadActions, ELoadModalKind, ELoadPromoRow, ELoadState, HeldSaleRow,
-    InventoryActions, InventoryState, MainWindow, ModalKind, PosActions, PosModalKind,
+    InventoryActions, InventoryState, Layout, MainWindow, ModalKind, PosActions, PosModalKind,
     PosProductRow, PosState, ProductRow, PromoOptionRow, RefundDraftRow, SaleDetailGoodsRow,
     SaleDetailLoadRow, SaleRefundHistoryRow, SalesActions, SalesModalKind, SalesState,
     SettingsActions, SettingsState,
@@ -279,6 +279,21 @@ fn bind_pos_actions(
 
     {
         let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        actions.on_submit_search(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            match c.add_first_sellable_match() {
+                Ok(banner) => {
+                    show_pos_banner(&ui, BadgeTone::Good, banner);
+                    sync_pos_ui(&ui, &c, &models);
+                }
+                Err(msg) => show_pos_error(&ui, &msg),
+            }
+        });
+    }
+
+    {
+        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
         actions.on_clear_filters(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
@@ -322,6 +337,16 @@ fn bind_pos_actions(
     }
 
     {
+        let ctrl = ctrl.clone();
+        actions.on_edit_goods_qty(move |idx, val| {
+            let Ok(row) = usize::try_from(idx) else {
+                return;
+            };
+            ctrl.borrow_mut().edit_goods_row_qty_draft(row, &val);
+        });
+    }
+
+    {
         let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
         actions.on_set_goods_qty(move |idx, val| {
             let Ok(row) = usize::try_from(idx) else {
@@ -329,6 +354,9 @@ fn bind_pos_actions(
             };
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
+            if !c.has_goods_row(row) {
+                return;
+            }
             if let Err(msg) = c.set_goods_row_qty(row, &val) {
                 show_pos_error(&ui, &msg);
             }
@@ -630,6 +658,9 @@ fn bind_pos_actions(
                 Ok(banner) => {
                     show_pos_banner(&ui, BadgeTone::Good, banner);
                     sync_pos_ui(&ui, &c, &models);
+                    if !ui.global::<Layout>().get_touch() {
+                        state.set_search_focus_token(state.get_search_focus_token().wrapping_add(1));
+                    }
                 }
                 Err(msg) => {
                     show_pos_error(&ui, &msg);

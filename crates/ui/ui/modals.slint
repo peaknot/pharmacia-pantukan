@@ -5,7 +5,10 @@ import { InventoryState, InventoryActions, ModalKind } from "globals.slint";
 
 export component ProductModal inherits ModalFrame {
     title: InventoryState.modal == ModalKind.edit-product ? "Edit Product" : "New Product";
+    focus-frame: false;
     escape => { InventoryActions.close-modal(); }
+
+    init => { product-name-input.focus(); }
 
     VerticalLayout {
         spacing: 12px;
@@ -23,9 +26,10 @@ export component ProductModal inherits ModalFrame {
         FormRow {
             label: InventoryState.form-category-index == 0 ? "Generic name" : "Product name";
 
-            LineEdit {
+            product-name-input := LineEdit {
                 horizontal-stretch: 1;
                 text <=> InventoryState.form-name;
+                accepted => { InventoryActions.submit-product-form(); }
             }
         }
 
@@ -36,6 +40,7 @@ export component ProductModal inherits ModalFrame {
                 horizontal-stretch: 1;
                 placeholder-text: "Optional";
                 text <=> InventoryState.form-brand;
+                accepted => { InventoryActions.submit-product-form(); }
             }
         }
 
@@ -46,6 +51,7 @@ export component ProductModal inherits ModalFrame {
                 horizontal-stretch: 1;
                 placeholder-text: "e.g. 500 mg tab";
                 text <=> InventoryState.form-strength;
+                accepted => { InventoryActions.submit-product-form(); }
             }
         }
 
@@ -56,6 +62,7 @@ export component ProductModal inherits ModalFrame {
                 horizontal-stretch: 1;
                 placeholder-text: "Optional, e.g. 10s or 500 ml";
                 text <=> InventoryState.form-size;
+                accepted => { InventoryActions.submit-product-form(); }
             }
         }
 
@@ -66,6 +73,7 @@ export component ProductModal inherits ModalFrame {
                 horizontal-stretch: 1;
                 placeholder-text: "e.g. 30 or 25.5";
                 text <=> InventoryState.form-markup;
+                accepted => { InventoryActions.submit-product-form(); }
             }
         }
 
@@ -76,6 +84,7 @@ export component ProductModal inherits ModalFrame {
                 horizontal-stretch: 1;
                 placeholder-text: "Optional — auto whole-peso price";
                 text <=> InventoryState.form-price-override;
+                accepted => { InventoryActions.submit-product-form(); }
             }
         }
 
@@ -112,7 +121,10 @@ export component ProductModal inherits ModalFrame {
 
 export component ReceiveBatchModal inherits ModalFrame {
     title: "Receive stock batch";
+    focus-frame: false;
     escape => { InventoryActions.close-modal(); }
+
+    init => { batch-qty-input.focus(); }
 
     VerticalLayout {
         spacing: 12px;
@@ -127,30 +139,33 @@ export component ReceiveBatchModal inherits ModalFrame {
         FormRow {
             label: "Quantity";
 
-            LineEdit {
+            batch-qty-input := LineEdit {
                 horizontal-stretch: 1;
                 placeholder-text: "Units received";
                 text <=> InventoryState.batch-qty;
+                accepted => { batch-cost-input.focus(); }
             }
         }
 
         FormRow {
             label: "Total cost (₱)";
 
-            LineEdit {
+            batch-cost-input := LineEdit {
                 horizontal-stretch: 1;
                 placeholder-text: "Total batch cost, e.g. 350.00";
                 text <=> InventoryState.batch-total-cost;
+                accepted => { batch-expiry-input.focus(); }
             }
         }
 
         FormRow {
             label: "Expiry date";
 
-            LineEdit {
+            batch-expiry-input := LineEdit {
                 horizontal-stretch: 1;
                 placeholder-text: "YYYY-MM-DD, or leave blank";
                 text <=> InventoryState.batch-expiry;
+                accepted => { InventoryActions.submit-batch-form(); }
             }
         }
 
@@ -178,7 +193,10 @@ export component ReceiveBatchModal inherits ModalFrame {
 export component DiscardBatchModal inherits ModalFrame {
     title: "Discard expired batch";
     card-width: 440px;
+    focus-frame: false;
     escape => { InventoryActions.close-modal(); }
+
+    init => { confirm-discard-btn.focus(); }
 
     VerticalLayout {
         spacing: 12px;

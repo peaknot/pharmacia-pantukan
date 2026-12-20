@@ -63,13 +63,39 @@ export component PrimaryButton inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
 
+    forward-focus: focus-scope;
+
     background: (root.enabled && touch.has-hover) ? Theme.accent-hover : Theme.accent;
     opacity: root.enabled ? 1.0 : 0.5;
     border-radius: 6px;
+    border-width: focus-scope.has-focus ? 2px : 0px;
+    border-color: Theme.ink;
     min-height: Layout.touch-target;
     preferred-width: label.preferred-width + 32px;
     animate background { duration: 150ms; }
     animate opacity { duration: 150ms; }
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    focus-scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => {
+            if (root.enabled && (event.text == Key.Return || event.text == " ")) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
 
     label := Text {
         text: root.text;
@@ -320,12 +346,17 @@ export component ErrorBox inherits Rectangle {
 export component ModalFrame inherits Rectangle {
     in property <string> title;
     in property <length> card-width: 480px;
+    in property <bool> focus-frame: true;
     callback escape();
 
     background: Theme.scrim;
 
     FocusScope {
-        init => { self.focus(); }
+        init => {
+            if (root.focus-frame) {
+                self.focus();
+            }
+        }
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.escape();

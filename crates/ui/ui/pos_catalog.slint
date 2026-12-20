@@ -180,6 +180,19 @@ component HeaderCell inherits Text {
 export component PosCatalogPane inherits Rectangle {
     background: Theme.surface;
 
+    private property <int> search-focus-token: PosState.search-focus-token;
+
+    init => {
+        if (!Layout.touch) {
+            pos-search-input.focus();
+        }
+    }
+    changed search-focus-token => {
+        if (!Layout.touch) {
+            pos-search-input.focus();
+        }
+    }
+
     VerticalLayout {
         x: 0;
         y: 0;
@@ -194,11 +207,27 @@ export component PosCatalogPane inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
 
-                pos-search-input := LineEdit {
+                FocusScope {
                     horizontal-stretch: 1;
-                    placeholder-text: "Search product to add...";
-                    text <=> PosState.search-query;
-                    edited(value) => { PosActions.search-edited(value); }
+                    focus-on-click: false;
+                    focus-on-tab-navigation: false;
+                    capture-key-pressed(event) => {
+                        if (event.text == Key.Escape && PosState.search-query != "") {
+                            PosActions.clear-filters();
+                            return accept;
+                        }
+                        return reject;
+                    }
+
+                    HorizontalLayout {
+                        pos-search-input := LineEdit {
+                            horizontal-stretch: 1;
+                            placeholder-text: "Search product to add...";
+                            text <=> PosState.search-query;
+                            edited(value) => { PosActions.search-edited(value); }
+                            accepted => { PosActions.submit-search(); }
+                        }
+                    }
                 }
 
                 add-eload-btn := PrimaryButton {

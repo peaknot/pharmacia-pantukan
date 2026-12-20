@@ -63,7 +63,7 @@ component CartGoodsItem inherits Rectangle {
 
             AppButton {
                 text: "-";
-                width: Layout.touch ? 44px : 34px;
+                width: Layout.touch ? 44px : 36px;
                 enabled: !PosState.is-paused;
                 clicked => { PosActions.decrement-goods(root.index); }
             }
@@ -73,12 +73,18 @@ component CartGoodsItem inherits Rectangle {
                 enabled: !PosState.is-paused;
                 text: root.data.qty-text;
                 horizontal-alignment: center;
+                edited(val) => { PosActions.edit-goods-qty(root.index, val); }
                 accepted(val) => { PosActions.set-goods-qty(root.index, val); }
+                changed has-focus => {
+                    if (!self.has-focus && self.text != root.data.qty-text) {
+                        PosActions.set-goods-qty(root.index, self.text);
+                    }
+                }
             }
 
             AppButton {
                 text: "+";
-                width: Layout.touch ? 44px : 34px;
+                width: Layout.touch ? 44px : 36px;
                 enabled: root.data.can-increment && !PosState.is-paused;
                 clicked => { PosActions.increment-goods(root.index); }
             }
@@ -371,6 +377,7 @@ export component PosCartPane inherits Rectangle {
                         placeholder-text: "Exact cash (optional)";
                         text <=> PosState.cash-input;
                         edited(val) => { PosActions.cash-edited(val); }
+                        accepted => { PosActions.complete-sale(); }
                     }
                 }
 
