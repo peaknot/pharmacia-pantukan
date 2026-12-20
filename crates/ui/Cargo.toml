@@ -33,6 +33,9 @@ apk_name = "pharmacia-pantukan"
 min_sdk_version = 26
 target_sdk_version = 35
 
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
 [[package.metadata.android.application.activity]]
 name = "android.app.NativeActivity"
 config_changes = "orientation|screenSize|keyboardHidden"
