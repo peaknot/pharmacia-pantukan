@@ -126,13 +126,17 @@ pub fn bind(
         state.set_promos(ModelRc::from(pos_models.promos.clone()));
         state.set_held_sales(ModelRc::from(pos_models.held_sales.clone()));
 
-        let c = pos_ctrl.borrow();
+        let mut c = pos_ctrl.borrow_mut();
         state.set_search_query(c.query().into());
         state.set_category_index(c.category_index());
         state.set_load_brand_index(c.load_brand_index());
         state.set_cash_input(c.cash_input().into());
         state.set_load_price_preview("—".into());
+        let startup_banner = c.take_startup_banner();
         sync_pos_ui(ui, &c, &pos_models);
+        if let Some((text, tone)) = startup_banner {
+            show_pos_banner(ui, tone, text);
+        }
     }
 
     {

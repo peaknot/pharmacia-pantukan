@@ -71,6 +71,7 @@ pub struct PosController {
     current_sale: Option<Sale>,
     cart_products: HashMap<ProductId, SellableProduct>,
     held_summaries: Vec<SaleSummary>,
+    startup_banner: Option<(SharedString, BadgeTone)>,
     clock: Clock,
 }
 
@@ -101,6 +102,7 @@ impl PosController {
             current_sale: None,
             cart_products: HashMap::new(),
             held_summaries: Vec::new(),
+            startup_banner: None,
             clock,
         };
 
@@ -118,8 +120,50 @@ impl PosController {
             }
         }
 
+        if let Some(sale) = ctrl.current_sale.as_ref() {
+            let pending_loads = sale
+                .loads
+                .iter()
+                .filter(|l| matches!(l.status, LoadStatus::Pending))
+                .count();
+            let sent_loads = sale
+                .loads
+                .iter()
+                .filter(|l| matches!(l.status, LoadStatus::Sent { .. }))
+                .count();
+            let msg = if pending_loads > 0 {
+                slint::format!(
+                    "Recovered unfinished Sale #{} with pending e-load — check loader phone SMS before resending.",
+                    sale.id
+                )
+            } else if sent_loads > 0 {
+                slint::format!(
+                    "Recovered unfinished Sale #{} with sent e-load — collect payment and complete sale.",
+                    sale.id
+                )
+            } else {
+                slint::format!(
+                    "Recovered unfinished Sale #{} — review cart items to complete or cancel.",
+                    sale.id
+                )
+            };
+            tracing::info!(
+                target: "pharmacia_ui::pos",
+                sale_id = sale.id.get(),
+                goods_lines = sale.goods.len(),
+                sent_loads,
+                pending_loads,
+                "recovered unfinished ongoing sale",
+            );
+            ctrl.startup_banner = Some((msg, BadgeTone::Warn));
+        }
+
         ctrl.refresh()?;
         Ok(ctrl)
+    }
+
+    pub fn take_startup_banner(&mut self) -> Option<(SharedString, BadgeTone)> {
+        self.startup_banner.take()
     }
 
     pub fn query(&self) -> &str {
@@ -1275,5 +1319,150 @@ mod tests {
         assert!(!snap.products[0].can_add);
         let err = ctrl.add_product_row(0).unwrap_err();
         assert!(err.contains("no sellable stock"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn startup_recovery_banner_distinguishes_pending_load_sent_load_and_goods_only_sales() {
+        // 1. Clean DB (plus a paused sale) has no startup recovery banner.
+        {
+            let mut conn = open_in_memory().unwrap();
+            seed_demo_if_empty(&mut conn, fixed_now()).unwrap();
+            let paused = create_sale(&mut conn, fixed_now()).unwrap();
+            let paused = add_load(
+                &mut conn,
+                paused.id,
+                NewELoadLine {
+                    brand: LoadBrand::Smart,
+                    kind: LoadKind::Regular {
+                        amount: cents("20.00"),
+                    },
+                    recipient: PhoneNumber::parse("09171234567").unwrap(),
+                },
+            )
+            .unwrap();
+            pause_sale(&mut conn, paused.id).unwrap();
+
+            let shared = Rc::new(RefCell::new(conn));
+            let mut ctrl = PosController::with_clock(shared, fixed_now).unwrap();
+            assert_eq!(ctrl.take_startup_banner(), None);
+        }
+
+        // 2. Pending e-load warns to check loader phone SMS before resending.
+        {
+            let mut conn = open_in_memory().unwrap();
+            seed_demo_if_empty(&mut conn, fixed_now()).unwrap();
+            let sale = create_sale(&mut conn, fixed_now()).unwrap();
+            add_load(
+                &mut conn,
+                sale.id,
+                NewELoadLine {
+                    brand: LoadBrand::Smart,
+                    kind: LoadKind::Regular {
+                        amount: cents("50.00"),
+                    },
+                    recipient: PhoneNumber::parse("09181234567").unwrap(),
+                },
+            )
+            .unwrap();
+
+            let shared = Rc::new(RefCell::new(conn));
+            let mut ctrl = PosController::with_clock(shared, fixed_now).unwrap();
+            let (msg, tone) = ctrl
+                .take_startup_banner()
+                .expect("expected pending recovery banner");
+            assert_eq!(tone, BadgeTone::Warn);
+            assert!(msg.contains("Sale #"), "unexpected msg: {msg}");
+            assert!(
+                msg.contains("pending e-load — check loader phone SMS before resending"),
+                "unexpected msg: {msg}"
+            );
+            assert_eq!(ctrl.take_startup_banner(), None);
+        }
+
+        // 3. Sent e-load (no pending) warns to collect payment and disables cancel.
+        {
+            let mut conn = open_in_memory().unwrap();
+            seed_demo_if_empty(&mut conn, fixed_now()).unwrap();
+            let sale = create_sale(&mut conn, fixed_now()).unwrap();
+            let sale = add_load(
+                &mut conn,
+                sale.id,
+                NewELoadLine {
+                    brand: LoadBrand::Smart,
+                    kind: LoadKind::Regular {
+                        amount: cents("50.00"),
+                    },
+                    recipient: PhoneNumber::parse("09171234567").unwrap(),
+                },
+            )
+            .unwrap();
+            resolve_load(
+                &mut conn,
+                sale.id,
+                sale.loads[0].id,
+                LoadOutcome::Sent {
+                    reference: Some("SMS-1".into()),
+                },
+                fixed_now(),
+            )
+            .unwrap();
+
+            let shared = Rc::new(RefCell::new(conn));
+            let mut ctrl = PosController::with_clock(shared, fixed_now).unwrap();
+            let (msg, tone) = ctrl
+                .take_startup_banner()
+                .expect("expected sent recovery banner");
+            assert_eq!(tone, BadgeTone::Warn);
+            assert!(msg.contains("Sale #"), "unexpected msg: {msg}");
+            assert!(
+                msg.contains("sent e-load — collect payment and complete sale"),
+                "unexpected msg: {msg}"
+            );
+            assert!(!ctrl.snapshot().can_cancel);
+            assert_eq!(ctrl.take_startup_banner(), None);
+        }
+
+        // 4. Goods-only unfinished sale warns with generic recovery copy.
+        {
+            let mut conn = open_in_memory().unwrap();
+            seed_demo_if_empty(&mut conn, fixed_now()).unwrap();
+            let prod = create_product(
+                &mut conn,
+                NewProduct {
+                    name: "Alcohol".into(),
+                    size: None,
+                    markup: pct("25"),
+                    price_override: Some(cents("30.00")),
+                    category: Category::Misc,
+                    status: ProductStatus::Active,
+                },
+            )
+            .unwrap();
+            receive_stock_batch(
+                &mut conn,
+                NewStockBatch {
+                    product_id: prod.id,
+                    qty_received: 5,
+                    total_cost: cents("50.00"),
+                    expiry: None,
+                    received_at: fixed_now(),
+                },
+            )
+            .unwrap();
+            let sale = create_sale(&mut conn, fixed_now()).unwrap();
+            add_goods(&mut conn, sale.id, prod.id, 1, fixed_now().date_naive()).unwrap();
+
+            let shared = Rc::new(RefCell::new(conn));
+            let mut ctrl = PosController::with_clock(shared, fixed_now).unwrap();
+            let (msg, tone) = ctrl
+                .take_startup_banner()
+                .expect("expected goods-only recovery banner");
+            assert_eq!(tone, BadgeTone::Warn);
+            assert!(
+                msg.contains("Recovered unfinished Sale #"),
+                "unexpected msg: {msg}"
+            );
+            assert_eq!(ctrl.take_startup_banner(), None);
+        }
     }
 }
