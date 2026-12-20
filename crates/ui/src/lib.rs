@@ -21,6 +21,7 @@ pub mod scale;
 pub mod settings;
 pub mod startup;
 pub mod time;
+pub mod update;
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
