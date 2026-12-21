@@ -93,11 +93,31 @@ impl TextSize {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub theme: ThemeChoice,
     pub layout: LayoutChoice,
     pub text_size: TextSize,
+    pub update_check: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::default(),
+            layout: LayoutChoice::default(),
+            text_size: TextSize::default(),
+            update_check: true,
+        }
+    }
+}
+
+fn parse_on_off(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -165,6 +185,15 @@ impl Settings {
                         settings.text_size = TextSize::default();
                     }
                 },
+                "update_check" => match parse_on_off(val) {
+                    Some(parsed) => settings.update_check = parsed,
+                    None => {
+                        warnings.push(format!(
+                            "line {line_no}: invalid update_check '{val}', using default"
+                        ));
+                        settings.update_check = true;
+                    }
+                },
                 _ => warnings.push(format!("line {line_no}: unknown setting '{key}'")),
             }
         }
@@ -173,11 +202,13 @@ impl Settings {
     }
 
     pub fn to_file_string(&self) -> String {
+        let update_check = if self.update_check { "on" } else { "off" };
         format!(
-            "# Pharmacia Pantukan settings\ntheme = {}\nlayout = {}\ntext_size = {}\n",
+            "# Pharmacia Pantukan settings\ntheme = {}\nlayout = {}\ntext_size = {}\nupdate_check = {}\n",
             self.theme.as_str(),
             self.layout.as_str(),
             self.text_size.as_str(),
+            update_check,
         )
     }
 }
@@ -310,6 +341,7 @@ pub fn read(ui: &MainWindow) -> Settings {
         theme,
         layout,
         text_size,
+        update_check: true,
     }
 }
 
@@ -349,6 +381,7 @@ mod tests {
     fn parse_empty_returns_defaults_without_warnings() {
         let (parsed, warnings) = Settings::parse("");
         assert_eq!(parsed, Settings::default());
+        assert!(parsed.update_check);
         assert!(warnings.is_empty());
     }
 
@@ -366,18 +399,59 @@ mod tests {
         for theme in themes {
             for layout in layouts {
                 for text_size in sizes {
-                    let s = Settings {
-                        theme,
-                        layout,
-                        text_size,
-                    };
-                    let encoded = s.to_file_string();
-                    let (decoded, warnings) = Settings::parse(&encoded);
-                    assert_eq!(decoded, s);
-                    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+                    for update_check in [true, false] {
+                        let s = Settings {
+                            theme,
+                            layout,
+                            text_size,
+                            update_check,
+                        };
+                        let encoded = s.to_file_string();
+                        let (decoded, warnings) = Settings::parse(&encoded);
+                        assert_eq!(decoded, s);
+                        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn parse_update_check_values() {
+        let (off, warnings) = Settings::parse("update_check = off\n");
+        assert!(!off.update_check);
+        assert!(warnings.is_empty());
+
+        let (on, warnings) = Settings::parse("update_check = ON\n");
+        assert!(on.update_check);
+        assert!(warnings.is_empty());
+
+        let (invalid, warnings) =
+            Settings::parse("update_check = off\nupdate_check = maybe\n");
+        assert!(invalid.update_check);
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("invalid update_check 'maybe'"),
+            "unexpected warning: {}",
+            warnings[0]
+        );
+    }
+
+    #[test]
+    fn old_config_without_update_check_loads_with_default() {
+        let old_conf =
+            "# Pharmacia Pantukan settings\ntheme = light\nlayout = auto\ntext_size = normal\n";
+        let (parsed, warnings) = Settings::parse(old_conf);
+        assert_eq!(
+            parsed,
+            Settings {
+                theme: ThemeChoice::Light,
+                layout: LayoutChoice::Auto,
+                text_size: TextSize::Normal,
+                update_check: true,
+            }
+        );
+        assert!(warnings.is_empty());
     }
 
     #[test]
@@ -390,6 +464,7 @@ mod tests {
                 theme: ThemeChoice::Dark,
                 layout: LayoutChoice::Compact,
                 text_size: TextSize::Larger,
+                update_check: true,
             }
         );
         assert!(warnings.is_empty());
@@ -411,6 +486,7 @@ text_size = huge
                 theme: ThemeChoice::Light,
                 layout: LayoutChoice::Auto,
                 text_size: TextSize::Normal,
+                update_check: true,
             }
         );
         assert_eq!(warnings.len(), 4);
@@ -437,6 +513,7 @@ text_size = huge
             theme: ThemeChoice::Dark,
             layout: LayoutChoice::Medium,
             text_size: TextSize::Large,
+            update_check: false,
         };
 
         save(&path, &expected).expect("save settings");
