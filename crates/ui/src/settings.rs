@@ -6,7 +6,7 @@ use slint::ComponentHandle;
 
 use crate::{
     AlreadyRunningWindow, Layout, LayoutChoice as SlintLayoutChoice, MainWindow,
-    TextSize as SlintTextSize, Theme, ThemePreference as SlintThemePreference,
+    TextSize as SlintTextSize, Theme, ThemePreference as SlintThemePreference, UpdateState,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -301,6 +301,8 @@ pub fn apply(ui: &MainWindow, settings: &Settings) {
         TextSize::Large => SlintTextSize::Large,
         TextSize::Larger => SlintTextSize::Larger,
     });
+    ui.global::<UpdateState>()
+        .set_check_enabled(settings.update_check);
 }
 
 /// Applies saved theme and text-size preferences to the `AlreadyRunningWindow` dialog.
@@ -341,7 +343,7 @@ pub fn read(ui: &MainWindow) -> Settings {
         theme,
         layout,
         text_size,
-        update_check: true,
+        update_check: ui.global::<UpdateState>().get_check_enabled(),
     }
 }
 

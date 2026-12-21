@@ -73,3 +73,17 @@ export global SettingsActions {
     callback save();
     callback backup-now();
 }
+
+export global UpdateState {
+    in property <string> current-version;
+    in property <bool> available;
+    in property <string> latest-version;
+    in property <string> notes-text;
+    in property <string> status-text;
+    in property <string> download-url;
+    in-out property <bool> check-enabled: true;
+}
+
+export global UpdateActions {
+    callback open-download();
+}

@@ -15,6 +15,7 @@ use crate::paths::{AppDirs, Platform};
 use crate::pos::PosController;
 use crate::sales::SalesController;
 use crate::time::Clock;
+use crate::update;
 use crate::{AlreadyRunningWindow, MainWindow, demo, scale, settings};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +264,20 @@ fn run_inner(
             clock,
         },
     );
+    app::bind_updates(&ui, initial_settings.update_check, update::open_in_browser);
+    match &opts.db {
+        DbTarget::InMemory => {
+            app::set_update_in_memory_status(&ui);
+        }
+        DbTarget::File(_) if initial_settings.update_check => {
+            let _ = update::spawn_check(
+                ui.as_weak(),
+                update::manifest_url(),
+                update::fetch_manifest,
+            );
+        }
+        DbTarget::File(_) => {}
+    }
 
     ui.run().map_err(fatal)?;
     Ok(())

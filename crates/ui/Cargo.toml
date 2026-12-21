@@ -21,6 +21,8 @@ slint.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+ureq.workspace = true
+webbrowser.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true

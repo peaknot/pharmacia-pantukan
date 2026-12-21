@@ -1,7 +1,10 @@
 use std::fmt;
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use thiserror::Error;
 
+use crate::MainWindow;
 use crate::paths::Platform;
 
 pub const DEFAULT_MANIFEST_URL: &str =
@@ -9,6 +12,9 @@ pub const DEFAULT_MANIFEST_URL: &str =
 pub const ALLOWED_DOWNLOAD_PREFIX: &str =
     "https://github.com/<owner>/<repo>/releases/download/";
 pub const MAX_MANIFEST_NOTES: usize = 5;
+pub const UPDATE_URL_ENV: &str = "PHARMACIA_UPDATE_URL";
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+pub const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
@@ -170,6 +176,91 @@ pub fn evaluate(
     } else {
         UpdateStatus::Available(info)
     }
+}
+
+fn resolve_manifest_url(env_override: Option<&str>) -> String {
+    match env_override.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => custom.to_owned(),
+        None => DEFAULT_MANIFEST_URL.to_owned(),
+    }
+}
+
+pub fn manifest_url() -> String {
+    let env_val = std::env::var(UPDATE_URL_ENV).ok();
+    resolve_manifest_url(env_val.as_deref())
+}
+
+pub fn fetch_manifest(url: &str) -> Result<String, String> {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(FETCH_TIMEOUT))
+        .https_only(true)
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let mut response = agent.get(url).call().map_err(|err| err.to_string())?;
+    response
+        .body_mut()
+        .with_config()
+        .limit(MAX_MANIFEST_BYTES)
+        .read_to_string()
+        .map_err(|err| err.to_string())
+}
+
+pub fn open_in_browser(url: &str) -> Result<(), String> {
+    webbrowser::open(url).map_err(|err| err.to_string())
+}
+
+pub fn spawn_check(
+    ui: slint::Weak<MainWindow>,
+    url: String,
+    fetch: fn(&str) -> Result<String, String>,
+) -> JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("update-check".into())
+        .spawn(move || {
+            tracing::info!(
+                target: "pharmacia_ui::update",
+                url = url.as_str(),
+                "update check started",
+            );
+            let fetched = fetch(&url);
+            let status = evaluate(
+                Version::current(),
+                fetched,
+                Platform::current(),
+                ALLOWED_DOWNLOAD_PREFIX,
+            );
+            match &status {
+                UpdateStatus::UpToDate(version) => {
+                    let latest = format!("v{version}");
+                    tracing::info!(
+                        target: "pharmacia_ui::update",
+                        result = "up_to_date",
+                        latest = latest.as_str(),
+                        "update check finished",
+                    );
+                }
+                UpdateStatus::Available(info) => {
+                    let latest = format!("v{}", info.version);
+                    tracing::info!(
+                        target: "pharmacia_ui::update",
+                        result = "available",
+                        latest = latest.as_str(),
+                        "update check finished",
+                    );
+                }
+                UpdateStatus::CheckFailed(err) => {
+                    tracing::warn!(
+                        target: "pharmacia_ui::update",
+                        error = err.as_str(),
+                        "update check failed",
+                    );
+                }
+            }
+            let _ = ui.upgrade_in_event_loop(move |ui| {
+                crate::app::apply_update_status(&ui, &status);
+            });
+        })
+        .expect("spawn update-check thread")
 }
 
 #[cfg(test)]
@@ -376,5 +467,21 @@ android_url = https://github.com/o/r/releases/download/v0.2.0/pharmacia-pantukan
             evaluate(current, Ok(html), Platform::Android, P),
             UpdateStatus::CheckFailed(_)
         ));
+    }
+
+    #[test]
+    fn resolve_manifest_url_prefers_non_empty_override() {
+        assert_eq!(resolve_manifest_url(None), DEFAULT_MANIFEST_URL);
+        assert_eq!(resolve_manifest_url(Some("")), DEFAULT_MANIFEST_URL);
+        assert_eq!(resolve_manifest_url(Some("   ")), DEFAULT_MANIFEST_URL);
+        assert_eq!(
+            resolve_manifest_url(Some(" https://example.com/latest.conf ")),
+            "https://example.com/latest.conf"
+        );
+    }
+
+    #[test]
+    fn fetch_manifest_rejects_plain_http_without_network() {
+        assert!(fetch_manifest("http://127.0.0.1:9/latest.conf").is_err());
     }
 }

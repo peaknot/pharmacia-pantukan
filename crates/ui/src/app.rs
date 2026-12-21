@@ -14,13 +14,14 @@ use crate::pos::PosController;
 use crate::sales::SalesController;
 use crate::settings;
 use crate::time::Clock;
+use crate::update::{self, UpdateStatus};
 use crate::{
     AppActions, AppScreen, AppState, BadgeTone, BatchRow, CartGoodsRow, CartLoadRow,
     CompletedSaleRow, ELoadActions, ELoadModalKind, ELoadPromoRow, ELoadState, HeldSaleRow,
     InventoryActions, InventoryState, Layout, MainWindow, ModalKind, PosActions, PosModalKind,
     PosProductRow, PosState, ProductRow, PromoOptionRow, RefundDraftRow, SaleDetailGoodsRow,
     SaleDetailLoadRow, SaleRefundHistoryRow, SalesActions, SalesModalKind, SalesState,
-    SettingsActions, SettingsState,
+    SettingsActions, SettingsState, UpdateActions, UpdateState,
 };
 
 struct InventoryModels {
@@ -1707,6 +1708,78 @@ pub fn bind_database_settings(ui: &MainWindow, cfg: DatabaseSettingsConfig) {
         let state = ui.global::<SettingsState>();
         state.set_backup_status_tone(tone);
         state.set_backup_status_text(text);
+    });
+}
+
+pub fn apply_update_status(ui: &MainWindow, status: &UpdateStatus) {
+    let state = ui.global::<UpdateState>();
+    match status {
+        UpdateStatus::Available(info) => {
+            let latest = slint::format!("v{}", info.version);
+            let notes_text = if info.notes.is_empty() {
+                SharedString::new()
+            } else {
+                format!("\u{2022} {}", info.notes.join("\n\u{2022} ")).into()
+            };
+            state.set_available(true);
+            state.set_latest_version(latest.clone());
+            state.set_notes_text(notes_text);
+            state.set_download_url(info.download_url.as_str().into());
+            state.set_status_text(slint::format!(
+                "Version {latest} is available. Install it after closing time."
+            ));
+        }
+        UpdateStatus::UpToDate(version) => {
+            state.set_available(false);
+            state.set_latest_version(SharedString::new());
+            state.set_notes_text(SharedString::new());
+            state.set_download_url(SharedString::new());
+            state.set_status_text(slint::format!("Up to date (v{version})."));
+        }
+        UpdateStatus::CheckFailed(_) => {
+            state.set_available(false);
+            state.set_latest_version(SharedString::new());
+            state.set_notes_text(SharedString::new());
+            state.set_download_url(SharedString::new());
+            state.set_status_text("Couldn't check for updates.".into());
+        }
+    }
+}
+
+pub fn set_update_in_memory_status(ui: &MainWindow) {
+    ui.global::<UpdateState>()
+        .set_status_text("Update checks are off for test sessions.".into());
+}
+
+pub fn bind_updates(
+    ui: &MainWindow,
+    check_enabled: bool,
+    open_url: fn(&str) -> Result<(), String>,
+) {
+    let state = ui.global::<UpdateState>();
+    state.set_current_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
+    state.set_available(false);
+    state.set_latest_version(SharedString::new());
+    state.set_notes_text(SharedString::new());
+    state.set_download_url(SharedString::new());
+    state.set_check_enabled(check_enabled);
+    state.set_status_text(if check_enabled {
+        "Checking for updates\u{2026}".into()
+    } else {
+        "Update checks are off.".into()
+    });
+
+    let ui_weak = ui.as_weak();
+    ui.global::<UpdateActions>().on_open_download(move || {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        let url = ui.global::<UpdateState>().get_download_url();
+        if !url.is_empty()
+            && update::is_allowed_download_url(url.as_str(), update::ALLOWED_DOWNLOAD_PREFIX)
+        {
+            let _ = open_url(url.as_str());
+        }
     });
 }
 
