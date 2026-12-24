@@ -1,0 +1,238 @@
+import "fonts/AdwaitaSans-Regular.ttf";
+import { Theme, ThemePreference, BadgeTone } from "theme.slint";
+import {
+    LayoutMode,
+    LayoutChoice,
+    TextSize,
+    Layout,
+    Nav,
+    SettingsState,
+    SettingsActions,
+    UpdateState,
+    UpdateActions,
+} from "layout.slint";
+import { TopBar, CompactAppBar, BottomNav, StatusBar, BannerStrip } from "shell.slint";
+import { PosScreen, SalesScreen, InventoryScreen, ELoadScreen } from "screens.slint";
+import { InventoryState, InventoryActions, ModalKind, ProductRow, BatchRow, SelectedProductDetail } from "globals.slint";
+import {
+    AppScreen,
+    AppState,
+    AppActions,
+    PosModalKind,
+    PosProductRow,
+    CartGoodsRow,
+    CartLoadRow,
+    PromoOptionRow,
+    HeldSaleRow,
+    PosState,
+    PosActions,
+} from "pos_globals.slint";
+import {
+    ELoadModalKind,
+    ELoadPromoRow,
+    ELoadState,
+    ELoadActions,
+} from "eload_globals.slint";
+import { ProductModal, ReceiveBatchModal, DiscardBatchModal } from "modals.slint";
+import { AddLoadModal, ResolveLoadModal, HeldSalesModal } from "pos_modals.slint";
+import { PromoModal } from "eload_modals.slint";
+import {
+    SalesModalKind,
+    CompletedSaleRow,
+    SaleDetailGoodsRow,
+    SaleDetailLoadRow,
+    SaleRefundHistoryRow,
+    RefundDraftRow,
+    SelectedSaleDetail,
+    SalesState,
+    SalesActions,
+} from "sales_globals.slint";
+import { RefundModal } from "sales_modals.slint";
+import { SettingsModal } from "settings_modal.slint";
+import { AlreadyRunningWindow } from "already_running.slint";
+
+export {
+    Theme,
+    ThemePreference,
+    BadgeTone,
+    LayoutMode,
+    LayoutChoice,
+    TextSize,
+    Layout,
+    Nav,
+    SettingsState,
+    SettingsActions,
+    UpdateState,
+    UpdateActions,
+    ModalKind,
+    ProductRow,
+    BatchRow,
+    SelectedProductDetail,
+    InventoryState,
+    InventoryActions,
+    AppScreen,
+    PosModalKind,
+    PosProductRow,
+    CartGoodsRow,
+    CartLoadRow,
+    PromoOptionRow,
+    HeldSaleRow,
+    AppState,
+    AppActions,
+    PosState,
+    PosActions,
+    ELoadModalKind,
+    ELoadPromoRow,
+    ELoadState,
+    ELoadActions,
+    SalesModalKind,
+    CompletedSaleRow,
+    SaleDetailGoodsRow,
+    SaleDetailLoadRow,
+    SaleRefundHistoryRow,
+    RefundDraftRow,
+    SelectedSaleDetail,
+    SalesState,
+    SalesActions,
+    AlreadyRunningWindow,
+}
+
+export component MainWindow inherits Window {
+    title: AppState.screen == AppScreen.pos ? "Pharmacia Pantukan — POS"
+        : AppState.screen == AppScreen.sales ? "Pharmacia Pantukan — Sales"
+        : AppState.screen == AppScreen.eload ? "Pharmacia Pantukan — E-Load"
+        : "Pharmacia Pantukan — Inventory";
+    icon: @image-url("icons/app-icon.svg");
+    min-width: 360px;
+    min-height: 560px;
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    background: Theme.bg;
+    default-font-family: "Adwaita Sans";
+    default-font-size: Layout.text-size == TextSize.normal ? 0px
+        : Layout.text-size == TextSize.large ? 14px
+        : 16px;
+
+    init => { Layout.window-width = self.width; }
+    changed width => { Layout.window-width = self.width; }
+
+    private property <ThemePreference> watched-theme: Theme.preference;
+    changed watched-theme => { Theme.sync-palette(); }
+
+    private property <string> active-banner-text: AppState.screen == AppScreen.pos
+        ? PosState.banner-text
+        : AppState.screen == AppScreen.sales ? SalesState.banner-text
+        : AppState.screen == AppScreen.eload ? ELoadState.banner-text
+        : InventoryState.banner-text;
+    private property <BadgeTone> active-banner-tone: AppState.screen == AppScreen.pos
+        ? PosState.banner-tone
+        : AppState.screen == AppScreen.sales ? SalesState.banner-tone
+        : AppState.screen == AppScreen.eload ? ELoadState.banner-tone
+        : InventoryState.banner-tone;
+
+    function dismiss-active-banner() {
+        if (AppState.screen == AppScreen.pos) {
+            PosActions.dismiss-banner();
+        } else if (AppState.screen == AppScreen.sales) {
+            SalesActions.dismiss-banner();
+        } else if (AppState.screen == AppScreen.eload) {
+            ELoadActions.dismiss-banner();
+        } else {
+            InventoryActions.dismiss-banner();
+        }
+    }
+
+    VerticalLayout {
+        padding-top: root.safe-area-insets.top;
+        padding-left: root.safe-area-insets.left;
+        padding-right: root.safe-area-insets.right;
+
+        if !Layout.compact : TopBar { }
+        if Layout.compact : CompactAppBar { }
+
+        if AppState.screen == AppScreen.pos : PosScreen { vertical-stretch: 1; }
+        if AppState.screen == AppScreen.sales : SalesScreen { vertical-stretch: 1; }
+        if AppState.screen == AppScreen.inventory : InventoryScreen { vertical-stretch: 1; }
+        if AppState.screen == AppScreen.eload : ELoadScreen { vertical-stretch: 1; }
+
+        if !Layout.compact : StatusBar {
+            banner-text: root.active-banner-text;
+            banner-tone: root.active-banner-tone;
+            bottom-inset: root.safe-area-insets.bottom;
+            dismiss-banner => { root.dismiss-active-banner(); }
+        }
+
+        if Layout.compact && root.active-banner-text != "" : BannerStrip {
+            text: root.active-banner-text;
+            tone: root.active-banner-tone;
+            dismiss => { root.dismiss-active-banner(); }
+        }
+
+        if Layout.compact : BottomNav {
+            bottom-inset: root.safe-area-insets.bottom;
+        }
+    }
+
+    if AppState.screen == AppScreen.inventory && (InventoryState.modal == ModalKind.create-product || InventoryState.modal == ModalKind.edit-product) : ProductModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.inventory && InventoryState.modal == ModalKind.receive-batch : ReceiveBatchModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.inventory && InventoryState.modal == ModalKind.discard-batch : DiscardBatchModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.add-load : AddLoadModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.resolve-load : ResolveLoadModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.held-sales : HeldSalesModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.sales && SalesState.modal == SalesModalKind.refund : RefundModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if AppState.screen == AppScreen.eload && (ELoadState.modal == ELoadModalKind.create-promo || ELoadState.modal == ELoadModalKind.edit-promo) : PromoModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if SettingsState.open : SettingsModal {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+}

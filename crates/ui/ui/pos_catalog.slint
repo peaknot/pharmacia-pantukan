@@ -1,0 +1,322 @@
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Layout } from "layout.slint";
+import { StatusPill, FilterChip, PrimaryButton, AppButton } from "components.slint";
+import { PosState, PosActions, PosProductRow } from "pos_globals.slint";
+
+component PosCatalogRowItem inherits Rectangle {
+    in property <int> index;
+    in property <PosProductRow> data;
+    callback add-clicked();
+
+    private property <bool> stacked: root.width < 580px;
+
+    height: root.stacked ? max(72px, stacked-box.preferred-height) : 60px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: 150ms; }
+
+    touch := TouchArea { }
+
+    if !root.stacked : HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.data.name;
+                font-size: 0.9375rem;
+                font-weight: 600;
+                color: root.data.can-add ? Theme.ink : Theme.ink-2;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.data.subtitle;
+                font-size: 0.8125rem;
+                color: Theme.ink-2;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            width: 84px;
+            text: root.data.category-label;
+            font-size: 0.8125rem;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+        }
+
+        Text {
+            width: 64px;
+            text: root.data.sellable-text;
+            font-size: 0.9375rem;
+            font-weight: 600;
+            color: root.data.can-add ? Theme.ink : Theme.ink-2;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        Text {
+            width: 72px;
+            text: root.data.price;
+            font-size: 0.9375rem;
+            color: root.data.can-add ? Theme.ink : Theme.ink-2;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        HorizontalLayout {
+            width: 140px;
+            alignment: end;
+
+            VerticalLayout {
+                alignment: center;
+
+                if root.data.stock-pill-text != "" : StatusPill {
+                    text: root.data.stock-pill-text;
+                    tone: root.data.stock-pill-tone;
+                }
+            }
+        }
+
+        VerticalLayout {
+            width: 72px;
+            alignment: center;
+
+            add-btn := AppButton {
+                text: "+ Add";
+                enabled: root.data.can-add && !PosState.is-paused;
+                clicked => { root.add-clicked(); }
+            }
+        }
+    }
+
+    stacked-box := HorizontalLayout {
+        visible: root.stacked;
+        padding-left: Layout.pad;
+        padding-right: Layout.pad;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+
+            Text {
+                text: root.data.name;
+                font-size: 0.9375rem;
+                font-weight: 600;
+                color: root.data.can-add ? Theme.ink : Theme.ink-2;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.data.subtitle != ""
+                    ? "\{root.data.subtitle} · \{root.data.category-label}"
+                    : root.data.category-label;
+                font-size: 0.8125rem;
+                color: Theme.ink-2;
+                overflow: elide;
+            }
+
+            FlexboxLayout {
+                cross-axis-alignment: center;
+                spacing: 6px;
+
+                Text {
+                    text: root.data.price;
+                    font-size: 0.9375rem;
+                    font-weight: 700;
+                    color: root.data.can-add ? Theme.ink : Theme.ink-2;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: "· \{root.data.sellable-text} sellable";
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    vertical-alignment: center;
+                }
+
+                if root.data.stock-pill-text != "" : StatusPill {
+                    text: root.data.stock-pill-text;
+                    tone: root.data.stock-pill-tone;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            AppButton {
+                text: "+ Add";
+                enabled: root.data.can-add && !PosState.is-paused;
+                clicked => { root.add-clicked(); }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+component HeaderCell inherits Text {
+    font-size: 0.6875rem;
+    font-weight: 700;
+    color: Theme.ink-2;
+    vertical-alignment: center;
+}
+
+export component PosCatalogPane inherits Rectangle {
+    background: Theme.surface;
+
+    private property <int> search-focus-token: PosState.search-focus-token;
+
+    init => {
+        if (!Layout.touch) {
+            pos-search-input.focus();
+        }
+    }
+    changed search-focus-token => {
+        if (!Layout.touch) {
+            pos-search-input.focus();
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+
+        // Toolbar
+        VerticalLayout {
+            padding: Layout.pad;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                FocusScope {
+                    horizontal-stretch: 1;
+                    focus-on-click: false;
+                    focus-on-tab-navigation: false;
+                    capture-key-pressed(event) => {
+                        if (event.text == Key.Escape && PosState.search-query != "") {
+                            PosActions.clear-filters();
+                            return accept;
+                        }
+                        return reject;
+                    }
+
+                    HorizontalLayout {
+                        pos-search-input := LineEdit {
+                            horizontal-stretch: 1;
+                            placeholder-text: "Search product to add...";
+                            text <=> PosState.search-query;
+                            edited(value) => { PosActions.search-edited(value); }
+                            accepted => { PosActions.submit-search(); }
+                        }
+                    }
+                }
+
+                add-eload-btn := PrimaryButton {
+                    text: "+ Add E-Load";
+                    enabled: !PosState.is-paused;
+                    clicked => { PosActions.open-add-load(); }
+                }
+            }
+
+            FlexboxLayout {
+                spacing: 8px;
+
+                for name[i] in ["All", "Medicine", "Cosmetics", "Food", "Beverage", "Misc"] : FilterChip {
+                    label: name;
+                    active: PosState.category-index == i;
+                    clicked => {
+                        PosState.category-index = i;
+                        PosActions.category-changed(i);
+                    }
+                }
+            }
+        }
+
+        // Column header
+        if root.width >= 580px : Rectangle {
+            height: 32px;
+            background: Theme.surface-alt;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+
+                HeaderCell { horizontal-stretch: 1; text: "PRODUCT"; }
+                HeaderCell { width: 84px; text: "CATEGORY"; }
+                HeaderCell { width: 64px; text: "SELLABLE"; horizontal-alignment: right; }
+                HeaderCell { width: 72px; text: "PRICE"; horizontal-alignment: right; }
+                HeaderCell { width: 140px; text: "STOCK / EXPIRY"; horizontal-alignment: right; }
+                HeaderCell { width: 72px; text: "ACTION"; horizontal-alignment: right; }
+            }
+        }
+
+        if root.width < 580px : Rectangle {
+            height: 1px;
+            background: Theme.border;
+        }
+
+        // Catalog list or empty state
+        if PosState.products.length > 0 : ListView {
+            vertical-stretch: 1;
+
+            for item[index] in PosState.products : PosCatalogRowItem {
+                index: index;
+                data: item;
+                add-clicked => { PosActions.add-product(index); }
+            }
+        }
+
+        if PosState.products.length == 0 : Rectangle {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+
+                Text {
+                    text: "No matching active products";
+                    font-size: 1rem;
+                    font-weight: 600;
+                    color: Theme.ink;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "Try another search, clear filters, or add stock in Inventory.";
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+
+                    AppButton {
+                        text: "Clear filters";
+                        clicked => { PosActions.clear-filters(); }
+                    }
+                }
+            }
+        }
+    }
+}

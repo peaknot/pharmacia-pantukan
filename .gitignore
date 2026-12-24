@@ -4,4 +4,11 @@
 *.db-shm
 pharmacia.conf
 pharmacia.conf.tmp
+*.db.lock
+/backups
 /docs
+*.log
+/logs
+*.jks
+*.keystore
+release.env

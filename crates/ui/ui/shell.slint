@@ -1,0 +1,450 @@
+import { Theme, BadgeTone } from "theme.slint";
+import { StatusPill, PrimaryButton, AppButton, IconButton, NavTab } from "components.slint";
+import { InventoryState, InventoryActions } from "globals.slint";
+import { AppScreen, AppState, AppActions, PosState, PosActions } from "pos_globals.slint";
+import { ELoadState, ELoadActions } from "eload_globals.slint";
+import { SalesState } from "sales_globals.slint";
+import { Layout, Nav, SettingsState, UpdateState } from "layout.slint";
+
+component BottomTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: root.active ? Theme.accent-tint : (touch.has-hover ? Theme.hover : transparent);
+    animate background { duration: 150ms; }
+
+    Text {
+        text: root.label;
+        color: root.active ? Theme.accent : Theme.ink-2;
+        font-size: 0.8125rem;
+        font-weight: root.active ? 700 : 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TopBar inherits Rectangle {
+    height: Layout.touch ? 60px : 56px;
+    background: Theme.surface;
+
+    HorizontalLayout {
+        padding-left: Layout.wide ? 16px : 12px;
+        padding-right: Layout.wide ? 16px : 12px;
+        spacing: Layout.wide ? 12px : 8px;
+
+        if Layout.wide : Text {
+            text: "Pharmacia Pantukan";
+            font-size: 1.125rem;
+            font-weight: 700;
+            color: Theme.accent;
+            vertical-alignment: center;
+        }
+
+        if Layout.wide : VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 1px;
+                height: 24px;
+                background: Theme.border;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: 6px;
+
+                pos-tab := NavTab {
+                    label: "POS";
+                    active: AppState.screen == AppScreen.pos;
+                    clicked => {
+                        Nav.reset-overlays();
+                        AppState.screen = AppScreen.pos;
+                        AppActions.select-screen(AppScreen.pos);
+                    }
+                }
+
+                sales-tab := NavTab {
+                    label: "Sales";
+                    active: AppState.screen == AppScreen.sales;
+                    clicked => {
+                        Nav.reset-overlays();
+                        AppState.screen = AppScreen.sales;
+                        AppActions.select-screen(AppScreen.sales);
+                    }
+                }
+
+                inventory-tab := NavTab {
+                    label: "Inventory";
+                    active: AppState.screen == AppScreen.inventory;
+                    clicked => {
+                        Nav.reset-overlays();
+                        AppState.screen = AppScreen.inventory;
+                        AppActions.select-screen(AppScreen.inventory);
+                    }
+                }
+
+                eload-tab := NavTab {
+                    label: "E-Load";
+                    active: AppState.screen == AppScreen.eload;
+                    clicked => {
+                        Nav.reset-overlays();
+                        AppState.screen = AppScreen.eload;
+                        AppActions.select-screen(AppScreen.eload);
+                    }
+                }
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        if AppState.screen == AppScreen.pos : HorizontalLayout {
+            spacing: 8px;
+
+            VerticalLayout {
+                alignment: center;
+
+                held-sales-btn := AppButton {
+                    text: Layout.wide
+                        ? "Held Sales (\{PosState.held-count})"
+                        : "Held (\{PosState.held-count})";
+                    clicked => { PosActions.open-held-sales(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                new-sale-btn := PrimaryButton {
+                    text: "+ New Sale";
+                    clicked => { PosActions.new-sale(); }
+                }
+            }
+        }
+
+        if AppState.screen == AppScreen.inventory : VerticalLayout {
+            alignment: center;
+
+            new-product-btn := PrimaryButton {
+                text: "+ New Product";
+                clicked => { InventoryActions.open-create-product(); }
+            }
+        }
+
+        if AppState.screen == AppScreen.eload : VerticalLayout {
+            alignment: center;
+
+            new-promo-btn := PrimaryButton {
+                text: "+ New Promo";
+                clicked => { ELoadActions.open-create-promo(); }
+            }
+        }
+
+        if UpdateState.available : VerticalLayout {
+            alignment: center;
+
+            update-pill-btn := AppButton {
+                text: "Update";
+                clicked => { SettingsState.open = true; }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            settings-btn := IconButton {
+                icon: @image-url("icons/settings.svg");
+                label-accessible: "Settings";
+                clicked => { SettingsState.open = true; }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+export component CompactAppBar inherits Rectangle {
+    height: 56px;
+    background: Theme.surface;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+
+        if Nav.detail-open() : VerticalLayout {
+            alignment: center;
+
+            compact-back-btn := AppButton {
+                text: "‹ Back";
+                clicked => { Nav.back(); }
+            }
+        }
+
+        if !Nav.detail-open() : Text {
+            text: AppState.screen == AppScreen.pos ? "POS"
+                : AppState.screen == AppScreen.sales ? "Sales"
+                : AppState.screen == AppScreen.eload ? "E-Load"
+                : "Inventory";
+            font-size: 1.0625rem;
+            font-weight: 700;
+            color: Theme.ink;
+            vertical-alignment: center;
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        if !Nav.detail-open() && AppState.screen == AppScreen.pos : HorizontalLayout {
+            spacing: 6px;
+
+            VerticalLayout {
+                alignment: center;
+
+                AppButton {
+                    text: "Held (\{PosState.held-count})";
+                    clicked => { PosActions.open-held-sales(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                PrimaryButton {
+                    text: "+ New";
+                    clicked => { PosActions.new-sale(); }
+                }
+            }
+        }
+
+        if !Nav.detail-open() && AppState.screen == AppScreen.inventory : VerticalLayout {
+            alignment: center;
+
+            PrimaryButton {
+                text: "+ New";
+                clicked => { InventoryActions.open-create-product(); }
+            }
+        }
+
+        if !Nav.detail-open() && AppState.screen == AppScreen.eload : VerticalLayout {
+            alignment: center;
+
+            PrimaryButton {
+                text: "+ New";
+                clicked => { ELoadActions.open-create-promo(); }
+            }
+        }
+
+        if UpdateState.available : VerticalLayout {
+            alignment: center;
+
+            compact-update-pill-btn := AppButton {
+                text: "Update";
+                clicked => { SettingsState.open = true; }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            compact-settings-btn := IconButton {
+                icon: @image-url("icons/settings.svg");
+                label-accessible: "Settings";
+                clicked => { SettingsState.open = true; }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+export component BottomNav inherits Rectangle {
+    in property <length> bottom-inset: 0px;
+
+    height: 52px + root.bottom-inset;
+    background: Theme.surface;
+
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 4px;
+        padding-bottom: 4px + root.bottom-inset;
+        spacing: 4px;
+
+        bottom-pos-tab := BottomTab {
+            label: "POS";
+            active: AppState.screen == AppScreen.pos;
+            clicked => {
+                Nav.reset-overlays();
+                AppState.screen = AppScreen.pos;
+                AppActions.select-screen(AppScreen.pos);
+            }
+        }
+
+        bottom-sales-tab := BottomTab {
+            label: "Sales";
+            active: AppState.screen == AppScreen.sales;
+            clicked => {
+                Nav.reset-overlays();
+                AppState.screen = AppScreen.sales;
+                AppActions.select-screen(AppScreen.sales);
+            }
+        }
+
+        bottom-inventory-tab := BottomTab {
+            label: "Inventory";
+            active: AppState.screen == AppScreen.inventory;
+            clicked => {
+                Nav.reset-overlays();
+                AppState.screen = AppScreen.inventory;
+                AppActions.select-screen(AppScreen.inventory);
+            }
+        }
+
+        bottom-eload-tab := BottomTab {
+            label: "E-Load";
+            active: AppState.screen == AppScreen.eload;
+            clicked => {
+                Nav.reset-overlays();
+                AppState.screen = AppScreen.eload;
+                AppActions.select-screen(AppScreen.eload);
+            }
+        }
+    }
+}
+
+export component StatusBar inherits Rectangle {
+    in property <string> banner-text;
+    in property <BadgeTone> banner-tone: BadgeTone.neutral;
+    in property <length> bottom-inset: 0px;
+    callback dismiss-banner();
+
+    height: (Layout.touch ? 48px : 36px) + root.bottom-inset;
+    background: Theme.surface;
+
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-bottom: root.bottom-inset;
+        spacing: 12px;
+
+        Text {
+            text: AppState.screen == AppScreen.pos
+                ? "\{PosState.product-count} active products · \{PosState.held-count} held"
+                : AppState.screen == AppScreen.sales
+                ? "\{SalesState.sale-count} completed sales shown"
+                : AppState.screen == AppScreen.eload
+                ? "\{ELoadState.promo-count} promos shown · Smart/TNT \{ELoadState.smart-markup-display} · Globe/TM \{ELoadState.globe-markup-display}"
+                : "\{InventoryState.product-count} products shown";
+            font-size: 0.8125rem;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        if root.banner-text != "" : HorizontalLayout {
+            spacing: 8px;
+
+            VerticalLayout {
+                alignment: center;
+
+                StatusPill {
+                    text: root.banner-text;
+                    tone: root.banner-tone;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                AppButton {
+                    text: "Dismiss";
+                    clicked => { root.dismiss-banner(); }
+                }
+            }
+        }
+    }
+}
+
+export component BannerStrip inherits Rectangle {
+    in property <string> text;
+    in property <BadgeTone> tone: BadgeTone.neutral;
+    callback dismiss();
+
+    background: Theme.badge-bg(root.tone);
+    height: max(52px, strip-layout.preferred-height);
+
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    strip-layout := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 8px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: Theme.badge-fg(root.tone);
+            font-size: 0.8125rem;
+            font-weight: 600;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            AppButton {
+                text: "Dismiss";
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}
+
+export component DetailPage inherits Rectangle {
+    background: Theme.surface;
+
+    // Swallow pointer events so taps do not reach the underlying list pane.
+    TouchArea { }
+
+    @children
+}

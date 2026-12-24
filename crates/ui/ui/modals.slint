@@ -1,0 +1,238 @@
+import { LineEdit, ComboBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PrimaryButton, AppButton, FormRow, ErrorBox, ModalFrame } from "components.slint";
+import { InventoryState, InventoryActions, ModalKind } from "globals.slint";
+
+export component ProductModal inherits ModalFrame {
+    title: InventoryState.modal == ModalKind.edit-product ? "Edit Product" : "New Product";
+    focus-frame: false;
+    escape => { InventoryActions.close-modal(); }
+
+    init => { product-name-input.focus(); }
+
+    VerticalLayout {
+        spacing: 12px;
+
+        FormRow {
+            label: "Category";
+
+            ComboBox {
+                horizontal-stretch: 1;
+                model: ["Medicine", "Cosmetics", "Food", "Beverage", "Misc"];
+                current-index <=> InventoryState.form-category-index;
+            }
+        }
+
+        FormRow {
+            label: InventoryState.form-category-index == 0 ? "Generic name" : "Product name";
+
+            product-name-input := LineEdit {
+                horizontal-stretch: 1;
+                text <=> InventoryState.form-name;
+                accepted => { InventoryActions.submit-product-form(); }
+            }
+        }
+
+        if InventoryState.form-category-index == 0 : FormRow {
+            label: "Brand name";
+
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Optional";
+                text <=> InventoryState.form-brand;
+                accepted => { InventoryActions.submit-product-form(); }
+            }
+        }
+
+        if InventoryState.form-category-index == 0 : FormRow {
+            label: "Strength";
+
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "e.g. 500 mg tab";
+                text <=> InventoryState.form-strength;
+                accepted => { InventoryActions.submit-product-form(); }
+            }
+        }
+
+        FormRow {
+            label: "Size";
+
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Optional, e.g. 10s or 500 ml";
+                text <=> InventoryState.form-size;
+                accepted => { InventoryActions.submit-product-form(); }
+            }
+        }
+
+        FormRow {
+            label: "Markup (%)";
+
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "e.g. 30 or 25.5";
+                text <=> InventoryState.form-markup;
+                accepted => { InventoryActions.submit-product-form(); }
+            }
+        }
+
+        FormRow {
+            label: "Price override (₱)";
+
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Optional — auto whole-peso price";
+                text <=> InventoryState.form-price-override;
+                accepted => { InventoryActions.submit-product-form(); }
+            }
+        }
+
+        FormRow {
+            label: "Status";
+
+            ComboBox {
+                horizontal-stretch: 1;
+                model: ["Active", "Inactive"];
+                current-index <=> InventoryState.form-status-index;
+            }
+        }
+
+        if InventoryState.form-error != "" : ErrorBox {
+            text: InventoryState.form-error;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            cancel-modal-btn := AppButton {
+                text: "Cancel";
+                clicked => { InventoryActions.close-modal(); }
+            }
+
+            save-product-btn := PrimaryButton {
+                text: InventoryState.modal == ModalKind.edit-product ? "Save changes" : "Add product";
+                clicked => { InventoryActions.submit-product-form(); }
+            }
+        }
+    }
+}
+
+export component ReceiveBatchModal inherits ModalFrame {
+    title: "Receive stock batch";
+    focus-frame: false;
+    escape => { InventoryActions.close-modal(); }
+
+    init => { batch-qty-input.focus(); }
+
+    VerticalLayout {
+        spacing: 12px;
+
+        Text {
+            text: InventoryState.detail.name + " · " + InventoryState.detail.subtitle;
+            font-size: 0.8125rem;
+            color: Theme.ink-2;
+            overflow: elide;
+        }
+
+        FormRow {
+            label: "Quantity";
+
+            batch-qty-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Units received";
+                text <=> InventoryState.batch-qty;
+                accepted => { batch-cost-input.focus(); }
+            }
+        }
+
+        FormRow {
+            label: "Total cost (₱)";
+
+            batch-cost-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Total batch cost, e.g. 350.00";
+                text <=> InventoryState.batch-total-cost;
+                accepted => { batch-expiry-input.focus(); }
+            }
+        }
+
+        FormRow {
+            label: "Expiry date";
+
+            batch-expiry-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "YYYY-MM-DD, or leave blank";
+                text <=> InventoryState.batch-expiry;
+                accepted => { InventoryActions.submit-batch-form(); }
+            }
+        }
+
+        if InventoryState.form-error != "" : ErrorBox {
+            text: InventoryState.form-error;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            AppButton {
+                text: "Cancel";
+                clicked => { InventoryActions.close-modal(); }
+            }
+
+            save-batch-btn := PrimaryButton {
+                text: "Receive batch";
+                clicked => { InventoryActions.submit-batch-form(); }
+            }
+        }
+    }
+}
+
+export component DiscardBatchModal inherits ModalFrame {
+    title: "Discard expired batch";
+    card-width: 440px;
+    focus-frame: false;
+    escape => { InventoryActions.close-modal(); }
+
+    init => { confirm-discard-btn.focus(); }
+
+    VerticalLayout {
+        spacing: 12px;
+
+        Text {
+            text: InventoryState.discard-batch-summary;
+            font-size: 0.9375rem;
+            font-weight: 600;
+            color: Theme.ink;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: "Remaining units on this batch will be set to 0 and kept in batch history as DISCARDED.";
+            font-size: 0.8125rem;
+            color: Theme.ink-2;
+            wrap: word-wrap;
+        }
+
+        if InventoryState.form-error != "" : ErrorBox {
+            text: InventoryState.form-error;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            AppButton {
+                text: "Cancel";
+                clicked => { InventoryActions.close-modal(); }
+            }
+
+            confirm-discard-btn := PrimaryButton {
+                text: "Confirm discard";
+                clicked => { InventoryActions.confirm-discard-batch(); }
+            }
+        }
+    }
+}

@@ -1,0 +1,72 @@
+import { Palette } from "std-widgets.slint";
+
+export enum ThemePreference { system, light, dark }
+
+export enum BadgeTone { neutral, good, warn, danger, muted }
+
+// Dispensary-ledger palette: cool paper greys, bottle-green accent.
+export global Theme {
+    in-out property <ThemePreference> preference: ThemePreference.system;
+    out property <bool> dark: preference == ThemePreference.dark ? true
+        : preference == ThemePreference.light ? false
+        : Palette.color-scheme == ColorScheme.dark
+          || (Palette.color-scheme == ColorScheme.unknown && Palette.background == #1C1C1C);
+
+    public function sync-palette() {
+        Palette.color-scheme = preference == ThemePreference.dark ? ColorScheme.dark
+            : preference == ThemePreference.light ? ColorScheme.light
+            : ColorScheme.unknown;
+    }
+
+    public function set-preference(pref: ThemePreference) {
+        preference = pref;
+        sync-palette();
+    }
+
+    out property <brush> bg: dark ? #11181c : #F6F8F9;
+    out property <brush> surface: dark ? #182126 : #FFFFFF;
+    out property <brush> surface-alt: dark ? #1f2a30 : #EEF2F5;
+    out property <brush> border: dark ? #2d3a42 : #DCE4E9;
+    out property <brush> ink: dark ? #E8EEF1 : #0F1D24;
+    out property <brush> ink-2: dark ? #96A7B0 : #52656F;
+    out property <brush> accent: dark ? #2FA67F : #0E6B50;
+    out property <brush> accent-hover: dark ? #3BB88F : #0B5640;
+    out property <brush> accent-tint: dark ? #153A2F : #E6F4EF;
+    out property <brush> selected: dark ? #17352c : #E9F5F1;
+    out property <brush> hover: dark ? #1d282e : #F1F5F7;
+    out property <brush> scrim: #0F1D2480;
+
+    out property <length> radius: 8px;
+
+    pure public function badge-bg(tone: BadgeTone) -> brush {
+        if (tone == BadgeTone.good) {
+            return dark ? #12392e : #E6F4EF;
+        }
+        if (tone == BadgeTone.warn) {
+            return dark ? #4a3510 : #FEF0C7;
+        }
+        if (tone == BadgeTone.danger) {
+            return dark ? #4a1d1a : #FEE4E2;
+        }
+        if (tone == BadgeTone.muted) {
+            return dark ? #263137 : #F2F4F7;
+        }
+        return dark ? #2a3238 : #EAECF0;
+    }
+
+    pure public function badge-fg(tone: BadgeTone) -> brush {
+        if (tone == BadgeTone.good) {
+            return dark ? #5FD3A8 : #0E6B50;
+        }
+        if (tone == BadgeTone.warn) {
+            return dark ? #F7B955 : #B54708;
+        }
+        if (tone == BadgeTone.danger) {
+            return dark ? #FF9C94 : #B42318;
+        }
+        if (tone == BadgeTone.muted) {
+            return dark ? #7F9099 : #667085;
+        }
+        return dark ? #C3CED4 : #344054;
+    }
+}

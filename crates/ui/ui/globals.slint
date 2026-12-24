@@ -1,0 +1,206 @@
+import { BadgeTone } from "theme.slint";
+
+export { BadgeTone }
+
+export enum ModalKind { none, create-product, edit-product, receive-batch, discard-batch }
+
+export struct ProductRow {
+    name: string,
+    subtitle: string,
+    category-label: string,
+    price: string,
+    on-hand: string,
+    expiry-text: string,
+    expiry-tone: BadgeTone,
+    expired-warning-text: string,
+    inactive: bool,
+}
+
+export struct BatchRow {
+    qty-text: string,
+    unit-cost: string,
+    expiry-text: string,
+    received-text: string,
+    tag-text: string,
+    tag-tone: BadgeTone,
+    is-next-fefo: bool,
+    depleted: bool,
+    can-discard: bool,
+}
+
+export struct SelectedProductDetail {
+    has-selection: bool,
+    name: string,
+    subtitle: string,
+    category-label: string,
+    status-label: string,
+    inactive: bool,
+    cost: string,
+    markup: string,
+    price: string,
+    has-price-override: bool,
+    on-hand: string,
+    next-expiry-text: string,
+    next-expiry-tone: BadgeTone,
+    expired-warning-text: string,
+}
+
+export global InventoryState {
+    // Filters
+    in-out property <string> search-query;
+    in-out property <int> category-index: 0;
+    in-out property <int> status-index: 0;
+    in-out property <int> preset-index: 0;
+    in-out property <int> sort-index: 0;
+
+    // View models (sample data so slint-viewer previews a populated screen)
+    in property <[ProductRow]> products: [
+        {
+            name: "Paracetamol",
+            subtitle: "Biogesic · 500 mg tab · 10s",
+            category-label: "Medicine",
+            price: "₱5.00",
+            on-hand: "20",
+            expiry-text: "Exp 2026-12-01",
+            expiry-tone: BadgeTone.warn,
+            expired-warning-text: "",
+            inactive: false,
+        },
+        {
+            name: "Amoxicillin",
+            subtitle: "Amoxil · 250 mg cap",
+            category-label: "Medicine",
+            price: "₱10.00",
+            on-hand: "24",
+            expiry-text: "Exp 2027-06-01",
+            expiry-tone: BadgeTone.good,
+            expired-warning-text: "4 expired",
+            inactive: false,
+        },
+        {
+            name: "SkyFlakes Crackers",
+            subtitle: "25g",
+            category-label: "Food",
+            price: "₱10.00",
+            on-hand: "15",
+            expiry-text: "Exp 2027-02-15",
+            expiry-tone: BadgeTone.good,
+            expired-warning-text: "",
+            inactive: false,
+        },
+        {
+            name: "Mineral Water",
+            subtitle: "500 ml",
+            category-label: "Beverage",
+            price: "—",
+            on-hand: "0",
+            expiry-text: "Out of stock",
+            expiry-tone: BadgeTone.neutral,
+            expired-warning-text: "",
+            inactive: false,
+        },
+    ];
+    in property <int> product-count: 4;
+    in-out property <int> selected-row: 0;
+    in property <SelectedProductDetail> detail: {
+        has-selection: true,
+        name: "Paracetamol",
+        subtitle: "Biogesic · 500 mg tab · 10s",
+        category-label: "Medicine",
+        status-label: "Active",
+        inactive: false,
+        cost: "₱3.60",
+        markup: "35.00%",
+        price: "₱5.00",
+        has-price-override: false,
+        on-hand: "20",
+        next-expiry-text: "2026-12-01",
+        next-expiry-tone: BadgeTone.warn,
+        expired-warning-text: "",
+    };
+    in property <[BatchRow]> batches: [
+        {
+            qty-text: "4 / 4",
+            unit-cost: "₱7.00/unit (₱28.00)",
+            expiry-text: "Exp 2026-10-01",
+            received-text: "Received 2026-08-29",
+            tag-text: "EXPIRED",
+            tag-tone: BadgeTone.danger,
+            is-next-fefo: false,
+            depleted: false,
+            can-discard: true,
+        },
+        {
+            qty-text: "12 / 20",
+            unit-cost: "₱3.50/unit (₱70.00)",
+            expiry-text: "Exp 2026-12-01",
+            received-text: "Received 2026-11-10",
+            tag-text: "NEXT FEFO",
+            tag-tone: BadgeTone.good,
+            is-next-fefo: true,
+            depleted: false,
+            can-discard: false,
+        },
+        {
+            qty-text: "8 / 15",
+            unit-cost: "₱3.60/unit (₱54.00)",
+            expiry-text: "Exp 2027-06-01",
+            received-text: "Received 2026-11-18",
+            tag-text: "",
+            tag-tone: BadgeTone.neutral,
+            is-next-fefo: false,
+            depleted: false,
+            can-discard: false,
+        },
+        {
+            qty-text: "0 / 10",
+            unit-cost: "₱3.20/unit (₱32.00)",
+            expiry-text: "Exp 2026-01-15",
+            received-text: "Received 2025-12-02",
+            tag-text: "DEPLETED",
+            tag-tone: BadgeTone.muted,
+            is-next-fefo: false,
+            depleted: true,
+            can-discard: false,
+        },
+    ];
+
+    // Modal + controlled form fields
+    in-out property <ModalKind> modal: ModalKind.none;
+    in-out property <int> form-category-index: 0;
+    in-out property <string> form-name;
+    in-out property <string> form-brand;
+    in-out property <string> form-strength;
+    in-out property <string> form-size;
+    in-out property <string> form-markup;
+    in-out property <string> form-price-override;
+    in-out property <int> form-status-index: 0;
+    in-out property <string> batch-qty;
+    in-out property <string> batch-total-cost;
+    in-out property <string> batch-expiry;
+    in property <string> discard-batch-summary;
+    in property <string> form-error;
+
+    // Feedback bar
+    in property <string> banner-text;
+    in property <BadgeTone> banner-tone: BadgeTone.good;
+}
+
+export global InventoryActions {
+    callback search-edited(string);
+    callback clear-filters();
+    callback category-changed(int);
+    callback status-changed(int);
+    callback preset-changed(int);
+    callback sort-changed(int);
+    callback row-selected(int);
+    callback open-create-product();
+    callback open-edit-product();
+    callback open-receive-batch();
+    callback open-discard-batch(int);
+    callback close-modal();
+    callback submit-product-form();
+    callback submit-batch-form();
+    callback confirm-discard-batch();
+    callback dismiss-banner();
+}

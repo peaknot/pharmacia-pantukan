@@ -1,0 +1,257 @@
+import { Theme, ThemePreference, BadgeTone } from "theme.slint";
+import {
+    LayoutChoice,
+    TextSize,
+    Layout,
+    SettingsState,
+    SettingsActions,
+    UpdateState,
+    UpdateActions,
+} from "layout.slint";
+import { PrimaryButton, AppButton, SegmentedControl, ErrorBox, ModalFrame } from "components.slint";
+
+component SettingGroup inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    spacing: 6px;
+
+    Text {
+        text: root.label;
+        font-size: 0.875rem;
+        font-weight: 600;
+        color: Theme.ink;
+    }
+
+    @children
+
+    if root.hint != "" : Text {
+        text: root.hint;
+        font-size: 0.75rem;
+        color: Theme.ink-2;
+        wrap: word-wrap;
+    }
+}
+
+export component SettingsModal inherits ModalFrame {
+    title: "Settings";
+    card-width: 460px;
+    escape => { SettingsState.open = false; }
+
+    VerticalLayout {
+        spacing: 16px;
+
+        SettingGroup {
+            label: "Theme";
+
+            theme-control := SegmentedControl {
+                options: ["System", "Light", "Dark"];
+                current-index: Theme.preference == ThemePreference.light ? 1
+                    : Theme.preference == ThemePreference.dark ? 2 : 0;
+                selected(idx) => {
+                    Theme.set-preference(
+                        idx == 1 ? ThemePreference.light
+                        : idx == 2 ? ThemePreference.dark
+                        : ThemePreference.system
+                    );
+                    SettingsActions.save();
+                }
+            }
+        }
+
+        SettingGroup {
+            label: "Layout";
+            hint: "Auto adapts to window width. Force a layout to test or lock a POS touchscreen.";
+
+            layout-control := SegmentedControl {
+                options: ["Auto", "Phone", "Tablet", "Desktop"];
+                current-index: Layout.choice == LayoutChoice.compact ? 1
+                    : Layout.choice == LayoutChoice.medium ? 2
+                    : Layout.choice == LayoutChoice.wide ? 3 : 0;
+                selected(idx) => {
+                    Layout.choice = idx == 1 ? LayoutChoice.compact
+                        : idx == 2 ? LayoutChoice.medium
+                        : idx == 3 ? LayoutChoice.wide
+                        : LayoutChoice.auto;
+                    SettingsActions.save();
+                }
+            }
+        }
+
+        SettingGroup {
+            label: "Text size";
+
+            text-size-control := SegmentedControl {
+                options: ["Normal", "Large", "Larger"];
+                current-index: Layout.text-size == TextSize.large ? 1
+                    : Layout.text-size == TextSize.larger ? 2 : 0;
+                selected(idx) => {
+                    Layout.text-size = idx == 1 ? TextSize.large
+                        : idx == 2 ? TextSize.larger
+                        : TextSize.normal;
+                    SettingsActions.save();
+                }
+            }
+        }
+
+        SettingGroup {
+            label: "Database";
+            hint: SettingsState.can-backup
+                ? "Automatic daily backups keep the last 30 days in the backups folder."
+                : "Backups are disabled while running an in-memory database.";
+
+            VerticalLayout {
+                spacing: 8px;
+
+                Rectangle {
+                    background: Theme.surface-alt;
+                    border-color: Theme.border;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    height: db-path-label.preferred-height + 16px;
+
+                    db-path-label := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: SettingsState.db-path-text != "" ? SettingsState.db-path-text : "pharmacia.db";
+                        wrap: word-wrap;
+                        font-size: 0.75rem;
+                        color: Theme.ink-2;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+
+                    backup-now-btn := AppButton {
+                        text: "Back up now";
+                        enabled: SettingsState.can-backup;
+                        clicked => { SettingsActions.backup-now(); }
+                    }
+                }
+
+                if SettingsState.backup-status-text != "" : Rectangle {
+                    background: Theme.badge-bg(SettingsState.backup-status-tone);
+                    border-radius: 6px;
+                    height: backup-status-label.preferred-height + 16px;
+
+                    backup-status-label := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: SettingsState.backup-status-text;
+                        wrap: word-wrap;
+                        font-size: 0.8125rem;
+                        color: Theme.badge-fg(SettingsState.backup-status-tone);
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        SettingGroup {
+            label: "Logs";
+            hint: "Daily diagnostic logs roll at local midnight and keep the last 30 days.";
+
+            Rectangle {
+                background: Theme.surface-alt;
+                border-color: Theme.border;
+                border-width: 1px;
+                border-radius: 6px;
+                height: log-dir-label.preferred-height + 16px;
+
+                log-dir-label := Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: SettingsState.log-dir-text != "" ? SettingsState.log-dir-text : "logs/";
+                    wrap: word-wrap;
+                    font-size: 0.75rem;
+                    color: Theme.ink-2;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        SettingGroup {
+            label: "Updates";
+            hint: "Checks once when the app starts. Needs internet.";
+
+            VerticalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Pharmacia Pantukan \{UpdateState.current-version}";
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                }
+
+                if UpdateState.status-text != "" : Rectangle {
+                    private property <BadgeTone> status-tone:
+                        UpdateState.available ? BadgeTone.good : BadgeTone.neutral;
+                    background: Theme.badge-bg(self.status-tone);
+                    border-radius: 6px;
+                    height: update-status-label.preferred-height + 16px;
+
+                    update-status-label := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: UpdateState.status-text;
+                        wrap: word-wrap;
+                        font-size: 0.8125rem;
+                        font-weight: 600;
+                        color: Theme.badge-fg(parent.status-tone);
+                        vertical-alignment: center;
+                    }
+                }
+
+                if UpdateState.notes-text != "" : Rectangle {
+                    background: Theme.surface-alt;
+                    border-color: Theme.border;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    height: update-notes-label.preferred-height + 16px;
+
+                    update-notes-label := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: UpdateState.notes-text;
+                        wrap: word-wrap;
+                        font-size: 0.8125rem;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if UpdateState.available : HorizontalLayout {
+                    alignment: start;
+
+                    download-update-btn := PrimaryButton {
+                        text: "Download \{UpdateState.latest-version}";
+                        clicked => { UpdateActions.open-download(); }
+                    }
+                }
+
+                update-check-control := SegmentedControl {
+                    options: ["On", "Off"];
+                    current-index: UpdateState.check-enabled ? 0 : 1;
+                    selected(idx) => {
+                        UpdateState.check-enabled = idx == 0;
+                        SettingsActions.save();
+                    }
+                }
+            }
+        }
+
+        if SettingsState.error-text != "" : ErrorBox {
+            text: SettingsState.error-text;
+        }
+
+        HorizontalLayout {
+            alignment: end;
+
+            done-settings-btn := PrimaryButton {
+                text: "Done";
+                clicked => { SettingsState.open = false; }
+            }
+        }
+    }
+}

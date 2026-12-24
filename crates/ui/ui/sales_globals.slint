@@ -1,0 +1,174 @@
+import { BadgeTone } from "theme.slint";
+
+export { BadgeTone }
+
+export enum SalesModalKind { none, refund }
+
+export struct CompletedSaleRow {
+    title: string,
+    completed-at: string,
+    summary: string,
+    total: string,
+    status-text: string,
+    status-tone: BadgeTone,
+}
+
+export struct SaleDetailGoodsRow {
+    name: string,
+    subtitle: string,
+    qty-price: string,
+    line-total: string,
+    refunded-pill: string,
+}
+
+export struct SaleDetailLoadRow {
+    brand-label: string,
+    description: string,
+    recipient: string,
+    price: string,
+    status-text: string,
+    status-tone: BadgeTone,
+}
+
+export struct SaleRefundHistoryRow {
+    header: string,
+    amount: string,
+    items: string,
+    reason: string,
+}
+
+export struct RefundDraftRow {
+    name: string,
+    remaining-text: string,
+    unit-price: string,
+    qty-text: string,
+    line-total: string,
+    can-decrement: bool,
+    can-increment: bool,
+}
+
+export struct SelectedSaleDetail {
+    has-selection: bool,
+    title: string,
+    completed-at: string,
+    status-text: string,
+    status-tone: BadgeTone,
+    gross-total: string,
+    refunded-total: string,
+    net-total: string,
+    can-refund: bool,
+    refund-hint: string,
+}
+
+export global SalesState {
+    // Filters
+    in-out property <string> search-query;
+    in-out property <int> date-filter-index: 1;
+    in property <bool> has-active-filters: false;
+
+    // Completed sale rows (preview sample data)
+    in property <[CompletedSaleRow]> sales: [
+        {
+            title: "Sale #14",
+            completed-at: "2026-12-03 10:42",
+            summary: "2 items · 1 load",
+            total: "₱62.00",
+            status-text: "Partial Refund",
+            status-tone: BadgeTone.warn,
+        },
+        {
+            title: "Sale #13",
+            completed-at: "2026-12-03 09:15",
+            summary: "1 item · 0 loads",
+            total: "₱25.00",
+            status-text: "Completed",
+            status-tone: BadgeTone.good,
+        },
+        {
+            title: "Sale #11",
+            completed-at: "2026-12-01 16:30",
+            summary: "3 items · 0 loads",
+            total: "₱118.00",
+            status-text: "Refunded",
+            status-tone: BadgeTone.neutral,
+        },
+    ];
+    in property <int> sale-count: 3;
+    in-out property <int> selected-row: 0;
+
+    // Selected sale inspector (preview sample data)
+    in property <SelectedSaleDetail> detail: {
+        has-selection: true,
+        title: "Sale #14",
+        completed-at: "Completed 2026-12-03 10:42",
+        status-text: "Partial Refund",
+        status-tone: BadgeTone.warn,
+        gross-total: "₱62.00",
+        refunded-total: "₱5.00",
+        net-total: "₱57.00",
+        can-refund: true,
+        refund-hint: "",
+    };
+    in property <[SaleDetailGoodsRow]> detail-goods: [
+        {
+            name: "Paracetamol",
+            subtitle: "Biogesic · 500 mg · 10s",
+            qty-price: "2 × ₱5.00",
+            line-total: "₱10.00",
+            refunded-pill: "Refunded 1 of 2",
+        },
+    ];
+    in property <[SaleDetailLoadRow]> detail-loads: [
+        {
+            brand-label: "Smart",
+            description: "Regular ₱50.00",
+            recipient: "09181234567",
+            price: "₱52.00",
+            status-text: "SENT",
+            status-tone: BadgeTone.good,
+        },
+    ];
+    in property <[SaleRefundHistoryRow]> detail-refunds: [
+        {
+            header: "Refund #3 · 2026-12-03 11:20",
+            amount: "₱5.00",
+            items: "Paracetamol × 1",
+            reason: "Bought wrong strength",
+        },
+    ];
+
+    // Refund modal & controlled form fields
+    in-out property <SalesModalKind> modal: SalesModalKind.none;
+    in property <[RefundDraftRow]> refund-rows: [
+        {
+            name: "Paracetamol",
+            remaining-text: "Remaining 1 of 2",
+            unit-price: "₱5.00",
+            qty-text: "1",
+            line-total: "₱5.00",
+            can-decrement: true,
+            can-increment: false,
+        },
+    ];
+    in-out property <string> refund-reason;
+    in property <string> refund-total-preview: "₱5.00";
+    in property <string> form-error;
+
+    // Feedback bar
+    in property <string> banner-text;
+    in property <BadgeTone> banner-tone: BadgeTone.good;
+}
+
+export global SalesActions {
+    callback search-edited(string);
+    callback date-filter-changed(int);
+    callback clear-filters();
+    callback select-sale(int);
+    callback open-refund();
+    callback increment-refund-qty(int);
+    callback decrement-refund-qty(int);
+    callback set-refund-qty(int, string);
+    callback submit-refund();
+    callback close-modal();
+    callback dismiss-banner();
+}

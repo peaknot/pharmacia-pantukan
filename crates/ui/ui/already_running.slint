@@ -1,0 +1,94 @@
+import "fonts/AdwaitaSans-Regular.ttf";
+import { Theme, ThemePreference, BadgeTone } from "theme.slint";
+import { Layout, TextSize } from "layout.slint";
+import { StatusPill, PrimaryButton } from "components.slint";
+
+export component AlreadyRunningWindow inherits Window {
+    title: "Pharmacia Pantukan — Already Running";
+    icon: @image-url("icons/app-icon.svg");
+    min-width: 340px;
+    preferred-width: 460px;
+    min-height: 220px;
+    preferred-height: 240px;
+    background: Theme.surface;
+    default-font-family: "Adwaita Sans";
+    default-font-size: Layout.text-size == TextSize.normal ? 0px
+        : Layout.text-size == TextSize.large ? 14px
+        : 16px;
+
+    in property <string> db-path: "pharmacia.db";
+    callback close-requested();
+
+    private property <ThemePreference> watched-theme: Theme.preference;
+    changed watched-theme => { Theme.sync-palette(); }
+
+    FocusScope {
+        init => { self.focus(); }
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape || event.text == Key.Return) {
+                root.close-requested();
+                return accept;
+            }
+            return reject;
+        }
+
+        content := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                StatusPill {
+                    text: "Already Open";
+                    tone: BadgeTone.warn;
+                }
+
+                Text {
+                    text: "Pharmacia Pantukan is already running";
+                    font-size: 1rem;
+                    font-weight: 700;
+                    color: Theme.ink;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+
+            Text {
+                text: "Another window is already using this database. Close the existing window before opening a new one.";
+                font-size: 0.875rem;
+                color: Theme.ink-2;
+                wrap: word-wrap;
+            }
+
+            Rectangle {
+                background: Theme.surface-alt;
+                border-color: Theme.border;
+                border-width: 1px;
+                border-radius: 6px;
+                height: path-text.preferred-height + 16px;
+
+                path-text := Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: root.db-path;
+                    wrap: word-wrap;
+                    font-size: 0.75rem;
+                    color: Theme.ink-2;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+
+                close-btn := PrimaryButton {
+                    text: "Close";
+                    clicked => { root.close-requested(); }
+                }
+            }
+        }
+    }
+}

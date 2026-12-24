@@ -1,0 +1,185 @@
+import { Theme } from "theme.slint";
+import { Layout, Nav } from "layout.slint";
+import { CartSummaryBar, SegmentedControl } from "components.slint";
+import { DetailPage } from "shell.slint";
+import { PosState } from "pos_globals.slint";
+import { ProductListPane } from "product_list.slint";
+import { ProductInspectorPane } from "inspector.slint";
+import { PosCatalogPane } from "pos_catalog.slint";
+import { PosCartPane } from "pos_cart.slint";
+import { ELoadPromoPane, ELoadMarkupPane } from "eload_catalog.slint";
+import { SalesListPane } from "sales_list.slint";
+import { SalesInspectorPane } from "sales_inspector.slint";
+
+export component PosScreen inherits Rectangle {
+    clip: true;
+
+    private property <int> line-count: PosState.goods.length + PosState.loads.length;
+
+    if !Layout.compact : HorizontalLayout {
+        PosCatalogPane { horizontal-stretch: 1; }
+
+        Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
+
+        PosCartPane { }
+    }
+
+    if Layout.compact : Rectangle {
+        VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+
+            PosCatalogPane { vertical-stretch: 1; }
+
+            CartSummaryBar {
+                summary-text: root.line-count == 1 ? "1 item" : "\{root.line-count} items";
+                total-text: PosState.total-text;
+                clicked => { Nav.pos-cart = true; }
+            }
+        }
+
+        if Nav.pos-cart : DetailPage {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+
+            PosCartPane {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+            }
+        }
+    }
+}
+
+export component SalesScreen inherits Rectangle {
+    clip: true;
+
+    if !Layout.compact : HorizontalLayout {
+        SalesListPane { horizontal-stretch: 1; }
+
+        Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
+
+        SalesInspectorPane { }
+    }
+
+    if Layout.compact : Rectangle {
+        SalesListPane {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+        }
+
+        if Nav.sales-detail : DetailPage {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+
+            SalesInspectorPane {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+            }
+        }
+    }
+}
+
+export component InventoryScreen inherits Rectangle {
+    clip: true;
+
+    if !Layout.compact : HorizontalLayout {
+        ProductListPane { horizontal-stretch: 1; }
+
+        Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
+
+        ProductInspectorPane { }
+    }
+
+    if Layout.compact : Rectangle {
+        ProductListPane {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+        }
+
+        if Nav.inventory-detail : DetailPage {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+
+            ProductInspectorPane {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+            }
+        }
+    }
+}
+
+export component ELoadScreen inherits Rectangle {
+    clip: true;
+
+    if !Layout.compact : HorizontalLayout {
+        ELoadPromoPane { horizontal-stretch: 1; }
+
+        Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
+
+        ELoadMarkupPane { }
+    }
+
+    if Layout.compact : VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+
+        Rectangle {
+            background: Theme.surface;
+            height: seg-box.preferred-height;
+
+            seg-box := VerticalLayout {
+                padding-left: Layout.pad;
+                padding-right: Layout.pad;
+                padding-top: 10px;
+                padding-bottom: 10px;
+
+                SegmentedControl {
+                    options: ["Promos", "Markup"];
+                    current-index: Nav.eload-markup ? 1 : 0;
+                    selected(idx) => { Nav.eload-markup = idx == 1; }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+
+        if !Nav.eload-markup : ELoadPromoPane { vertical-stretch: 1; }
+        if Nav.eload-markup : ELoadMarkupPane { vertical-stretch: 1; }
+    }
+}

@@ -1,0 +1,270 @@
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Theme, BadgeTone } from "theme.slint";
+import { Layout, Nav } from "layout.slint";
+import { StatusPill, FilterChip, AppButton } from "components.slint";
+import { SalesState, SalesActions, CompletedSaleRow } from "sales_globals.slint";
+
+component SaleRowItem inherits Rectangle {
+    in property <int> index;
+    in property <CompletedSaleRow> data;
+    callback clicked();
+
+    private property <bool> stacked: root.width < 520px;
+
+    height: root.stacked ? max(68px, stacked-layout.preferred-height) : 60px;
+    background: root.index == SalesState.selected-row ? Theme.selected
+        : (touch.has-hover ? Theme.hover : transparent);
+    animate background { duration: 150ms; }
+
+    if !root.stacked : HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.data.title;
+                font-size: 0.9375rem;
+                font-weight: 600;
+                color: Theme.ink;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.data.summary;
+                font-size: 0.8125rem;
+                color: Theme.ink-2;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            width: 136px;
+            text: root.data.completed-at;
+            font-size: 0.8125rem;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+        }
+
+        Text {
+            width: 92px;
+            text: root.data.total;
+            font-size: 0.9375rem;
+            font-weight: 600;
+            color: Theme.ink;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        HorizontalLayout {
+            width: 128px;
+            alignment: end;
+
+            VerticalLayout {
+                alignment: center;
+
+                StatusPill {
+                    text: root.data.status-text;
+                    tone: root.data.status-tone;
+                }
+            }
+        }
+    }
+
+    stacked-layout := HorizontalLayout {
+        visible: root.stacked;
+        padding-left: Layout.pad;
+        padding-right: Layout.pad;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 10px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.data.title;
+                font-size: 0.9375rem;
+                font-weight: 600;
+                color: Theme.ink;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.data.summary;
+                font-size: 0.8125rem;
+                color: Theme.ink-2;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.data.completed-at;
+                font-size: 0.75rem;
+                color: Theme.ink-2;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+
+            Text {
+                text: root.data.total;
+                font-size: 0.9375rem;
+                font-weight: 700;
+                color: Theme.ink;
+                horizontal-alignment: right;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+
+                StatusPill {
+                    text: root.data.status-text;
+                    tone: root.data.status-tone;
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component HeaderCell inherits Text {
+    font-size: 0.6875rem;
+    font-weight: 700;
+    color: Theme.ink-2;
+    vertical-alignment: center;
+}
+
+export component SalesListPane inherits Rectangle {
+    background: Theme.surface;
+
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        // Toolbar
+        VerticalLayout {
+            padding: Layout.pad;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                sales-search-input := LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "Search Sale # or product...";
+                    text <=> SalesState.search-query;
+                    edited(value) => { SalesActions.search-edited(value); }
+                }
+
+                if SalesState.has-active-filters : AppButton {
+                    text: "Clear";
+                    clicked => { SalesActions.clear-filters(); }
+                }
+            }
+
+            FlexboxLayout {
+                spacing: 8px;
+
+                for name[i] in ["Today", "7 Days", "All"] : FilterChip {
+                    label: name;
+                    active: SalesState.date-filter-index == i;
+                    clicked => {
+                        SalesState.date-filter-index = i;
+                        SalesActions.date-filter-changed(i);
+                    }
+                }
+            }
+        }
+
+        // Column header
+        if root.width >= 520px : Rectangle {
+            height: 32px;
+            background: Theme.surface-alt;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 8px;
+
+                HeaderCell { horizontal-stretch: 1; text: "SALE"; }
+                HeaderCell { width: 136px; text: "COMPLETED"; }
+                HeaderCell { width: 92px; text: "TOTAL"; horizontal-alignment: right; }
+                HeaderCell { width: 128px; text: "STATUS"; horizontal-alignment: right; }
+            }
+        }
+
+        if root.width < 520px : Rectangle {
+            height: 1px;
+            background: Theme.border;
+        }
+
+        // Rows or empty state
+        if SalesState.sales.length > 0 : ListView {
+            vertical-stretch: 1;
+
+            for row[index] in SalesState.sales : SaleRowItem {
+                index: index;
+                data: row;
+                clicked => {
+                    SalesActions.select-sale(index);
+                    if (Layout.compact) {
+                        Nav.sales-detail = true;
+                    }
+                }
+            }
+        }
+
+        if SalesState.sales.length == 0 : Rectangle {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+
+                Text {
+                    text: "No matching completed sales";
+                    font-size: 1rem;
+                    font-weight: 600;
+                    color: Theme.ink;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "Try a different search, or widen the date range.";
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    horizontal-alignment: center;
+                }
+
+                if SalesState.has-active-filters : HorizontalLayout {
+                    alignment: center;
+
+                    AppButton {
+                        text: "Clear filters";
+                        clicked => { SalesActions.clear-filters(); }
+                    }
+                }
+            }
+        }
+    }
+}

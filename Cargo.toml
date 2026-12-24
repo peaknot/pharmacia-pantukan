@@ -8,15 +8,18 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 
 [workspace.dependencies]
 chrono = "0.4.45"
 thiserror = "2.0.21"
 rusqlite = { version = "0.43", features = ["bundled", "chrono"] }
-slint = "1.19"
+slint = { version = "1.19", features = ["backend-android-activity-06"] }
 slint-build = "1.19"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "fmt", "ansi", "env-filter"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+webbrowser = "1"
 
 [profile.dev]
 opt-level = 1
@@ -28,3 +31,15 @@ debug = false
 [profile.debugging]
 inherits = "dev"
 debug = true
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+strip = false
+
+[profile.dist]
+inherits = "release"
+lto = "fat"
+debug = false
+strip = "symbols"

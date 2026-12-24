@@ -1,0 +1,107 @@
+import { BadgeTone } from "theme.slint";
+
+export { BadgeTone }
+
+export enum ELoadModalKind { none, create-promo, edit-promo }
+
+export struct ELoadPromoRow {
+    code: string,
+    description: string,
+    brand-label: string,
+    load-amount: string,
+    price: string,
+    status-text: string,
+    status-tone: BadgeTone,
+    inactive: bool,
+}
+
+export global ELoadState {
+    // Filters
+    in-out property <string> search-query;
+    in-out property <int> brand-index: 0;
+    in-out property <int> status-index: 0;
+
+    // Promo rows (preview sample data)
+    in property <[ELoadPromoRow]> promos: [
+        {
+            code: "GIGA50",
+            description: "2GB + unli all-net texts, 3 days",
+            brand-label: "Smart",
+            load-amount: "₱50.00",
+            price: "₱52.00",
+            status-text: "Active",
+            status-tone: BadgeTone.good,
+            inactive: false,
+        },
+        {
+            code: "SURFSAYA20",
+            description: "200MB + unli TNT/Smart calls, 3 days",
+            brand-label: "TNT",
+            load-amount: "₱20.00",
+            price: "₱21.00",
+            status-text: "Active",
+            status-tone: BadgeTone.good,
+            inactive: false,
+        },
+        {
+            code: "GO50",
+            description: "5GB all-access data, 3 days",
+            brand-label: "Globe",
+            load-amount: "₱50.00",
+            price: "₱52.00",
+            status-text: "Active",
+            status-tone: BadgeTone.good,
+            inactive: false,
+        },
+        {
+            code: "GO90_OLD",
+            description: "Retired promo",
+            brand-label: "Globe",
+            load-amount: "₱90.00",
+            price: "₱94.00",
+            status-text: "Inactive",
+            status-tone: BadgeTone.muted,
+            inactive: true,
+        },
+    ];
+    in property <int> promo-count: 4;
+
+    // Regular-load network markups
+    in property <string> smart-markup-display: "4.00%";
+    in property <string> smart-sample-text: "₱50.00 → ₱52.00 · ₱100.00 → ₱104.00";
+    in-out property <string> smart-markup-input: "4";
+    in property <string> globe-markup-display: "4.00%";
+    in property <string> globe-sample-text: "₱50.00 → ₱52.00 · ₱100.00 → ₱104.00";
+    in-out property <string> globe-markup-input: "4";
+    in property <string> markup-error;
+
+    // Promo create/edit modal & controlled form fields
+    in-out property <ELoadModalKind> modal: ELoadModalKind.none;
+    in-out property <int> form-brand-index: 0;
+    in-out property <string> form-code;
+    in-out property <string> form-description;
+    in-out property <string> form-load-amount;
+    in property <string> form-price-preview: "—";
+    in-out property <int> form-status-index: 0;
+    in property <string> form-error;
+
+    // Feedback bar
+    in property <string> banner-text;
+    in property <BadgeTone> banner-tone: BadgeTone.good;
+}
+
+export global ELoadActions {
+    callback search-edited(string);
+    callback clear-filters();
+    callback brand-changed(int);
+    callback status-changed(int);
+    callback open-create-promo();
+    callback open-edit-promo(int);
+    callback form-brand-changed(int);
+    callback form-load-amount-edited(string);
+    callback close-modal();
+    callback submit-promo-form();
+    callback save-smart-markup();
+    callback save-globe-markup();
+    callback dismiss-banner();
+}

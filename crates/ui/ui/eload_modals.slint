@@ -1,0 +1,102 @@
+import { LineEdit, ComboBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PrimaryButton, AppButton, FormRow, ErrorBox, ModalFrame } from "components.slint";
+import { ELoadState, ELoadActions, ELoadModalKind } from "eload_globals.slint";
+
+export component PromoModal inherits ModalFrame {
+    title: ELoadState.modal == ELoadModalKind.edit-promo ? "Edit Promo" : "New Promo";
+    focus-frame: false;
+    escape => { ELoadActions.close-modal(); }
+
+    init => { promo-code-input.focus(); }
+
+    VerticalLayout {
+        spacing: 12px;
+
+        FormRow {
+            label: "Brand";
+
+            promo-brand-combo := ComboBox {
+                horizontal-stretch: 1;
+                model: ["Smart", "TNT", "Globe", "TM"];
+                current-index <=> ELoadState.form-brand-index;
+                selected => { ELoadActions.form-brand-changed(self.current-index); }
+            }
+        }
+
+        FormRow {
+            label: "Promo code";
+
+            promo-code-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "e.g. GIGA50 or GO50";
+                text <=> ELoadState.form-code;
+                accepted => { ELoadActions.submit-promo-form(); }
+            }
+        }
+
+        FormRow {
+            label: "Description";
+
+            promo-desc-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Optional, e.g. 5GB all-access, 3 days";
+                text <=> ELoadState.form-description;
+                accepted => { ELoadActions.submit-promo-form(); }
+            }
+        }
+
+        FormRow {
+            label: "Load amount (₱)";
+
+            promo-load-input := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Wallet cost, e.g. 50.00";
+                text <=> ELoadState.form-load-amount;
+                edited(val) => { ELoadActions.form-load-amount-edited(val); }
+                accepted => { ELoadActions.submit-promo-form(); }
+            }
+        }
+
+        FormRow {
+            label: "Customer price";
+
+            promo-price-preview := Text {
+                text: ELoadState.form-price-preview;
+                font-size: 0.9375rem;
+                font-weight: 700;
+                color: Theme.ink;
+                vertical-alignment: center;
+            }
+        }
+
+        FormRow {
+            label: "Status";
+
+            promo-status-combo := ComboBox {
+                horizontal-stretch: 1;
+                model: ["Active", "Inactive"];
+                current-index <=> ELoadState.form-status-index;
+            }
+        }
+
+        if ELoadState.form-error != "" : ErrorBox {
+            text: ELoadState.form-error;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            AppButton {
+                text: "Cancel";
+                clicked => { ELoadActions.close-modal(); }
+            }
+
+            save-promo-btn := PrimaryButton {
+                text: ELoadState.modal == ELoadModalKind.edit-promo ? "Save changes" : "Add promo";
+                clicked => { ELoadActions.submit-promo-form(); }
+            }
+        }
+    }
+}

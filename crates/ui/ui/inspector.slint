@@ -1,0 +1,289 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, BadgeTone } from "theme.slint";
+import { Layout } from "layout.slint";
+import { StatusPill, PrimaryButton, AppButton } from "components.slint";
+import { InventoryState, InventoryActions } from "globals.slint";
+
+component Metric inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    preferred-width: 0px;
+    spacing: 2px;
+
+    Text {
+        text: root.label;
+        font-size: 0.6875rem;
+        font-weight: 700;
+        color: Theme.ink-2;
+    }
+
+    Text {
+        text: root.value;
+        font-size: 1.125rem;
+        font-weight: 700;
+        color: Theme.ink;
+    }
+}
+
+export component ProductInspectorPane inherits Rectangle {
+    background: Theme.surface;
+    preferred-width: Layout.compact ? 0px : (Layout.medium ? 320px : 390px);
+    min-width: Layout.compact ? 0px : (Layout.medium ? 300px : 340px);
+    horizontal-stretch: Layout.compact ? 1 : 0;
+
+    if !InventoryState.detail.has-selection : Text {
+        text: "Select a product to inspect pricing and stock batches.";
+        wrap: word-wrap;
+        font-size: 0.875rem;
+        color: Theme.ink-2;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    if InventoryState.detail.has-selection : VerticalLayout {
+        padding: Layout.pad;
+        spacing: 16px;
+
+        // Header
+        HorizontalLayout {
+            spacing: 12px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+
+                Text {
+                    text: InventoryState.detail.name;
+                    font-size: 1.25rem;
+                    font-weight: 700;
+                    color: Theme.ink;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: InventoryState.detail.subtitle;
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                    overflow: elide;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    StatusPill {
+                        text: InventoryState.detail.category-label;
+                    }
+
+                    StatusPill {
+                        text: InventoryState.detail.status-label;
+                        tone: InventoryState.detail.inactive ? BadgeTone.muted : BadgeTone.good;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: start;
+
+                edit-product-btn := AppButton {
+                    text: "Edit";
+                    clicked => { InventoryActions.open-edit-product(); }
+                }
+            }
+        }
+
+        // Metrics
+        Rectangle {
+            background: Theme.surface-alt;
+            border-radius: Theme.radius;
+            height: metrics.preferred-height;
+
+            metrics := VerticalLayout {
+                padding: 12px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 16px;
+
+                    Metric { horizontal-stretch: 1; label: "UNIT COST"; value: InventoryState.detail.cost; }
+                    Metric { horizontal-stretch: 1; label: "MARKUP"; value: InventoryState.detail.markup; }
+                }
+
+                HorizontalLayout {
+                    spacing: 16px;
+
+                    VerticalLayout {
+                        preferred-width: 0px;
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+
+                            Text {
+                                text: "SELLING PRICE";
+                                font-size: 0.6875rem;
+                                font-weight: 700;
+                                color: Theme.ink-2;
+                                vertical-alignment: center;
+                            }
+
+                            if InventoryState.detail.has-price-override : StatusPill {
+                                text: "MANUAL";
+                                tone: BadgeTone.warn;
+                            }
+                        }
+
+                        Text {
+                            text: InventoryState.detail.price;
+                            font-size: 1.125rem;
+                            font-weight: 700;
+                            color: Theme.ink;
+                        }
+                    }
+
+                    Metric { horizontal-stretch: 1; label: "ON HAND"; value: InventoryState.detail.on-hand; }
+                }
+
+                FlexboxLayout {
+                    alignment: stretch;
+                    cross-axis-alignment: center;
+                    spacing: 8px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 80px;
+                        text: "Next expiry";
+                        font-size: 0.8125rem;
+                        color: Theme.ink-2;
+                        vertical-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+
+                        if InventoryState.detail.expired-warning-text != "" : StatusPill {
+                            text: InventoryState.detail.expired-warning-text;
+                            tone: BadgeTone.danger;
+                        }
+
+                        StatusPill {
+                            text: InventoryState.detail.next-expiry-text;
+                            tone: InventoryState.detail.next-expiry-tone;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Batch section header
+        HorizontalLayout {
+            spacing: 8px;
+
+            Text {
+                horizontal-stretch: 1;
+                text: "Stock batches (FEFO)";
+                font-size: 0.9375rem;
+                font-weight: 700;
+                color: Theme.ink;
+                vertical-alignment: center;
+            }
+
+            receive-batch-btn := PrimaryButton {
+                text: "+ Receive Batch";
+                clicked => { InventoryActions.open-receive-batch(); }
+            }
+        }
+
+        if InventoryState.batches.length > 0 : ListView {
+            vertical-stretch: 1;
+
+            for batch[batch-idx] in InventoryState.batches : Rectangle {
+                height: max(68px, row-layout.preferred-height + 12px);
+
+                Rectangle {
+                    x: 0;
+                    width: 4px;
+                    y: 6px;
+                    height: parent.height - 12px;
+                    border-radius: 2px;
+                    background: batch.is-next-fefo ? Theme.accent : transparent;
+                }
+
+                row-layout := HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 4px;
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+
+                        Text {
+                            text: batch.qty-text;
+                            font-size: 0.9375rem;
+                            font-weight: 600;
+                            color: batch.depleted ? Theme.ink-2 : Theme.ink;
+                        }
+
+                        Text {
+                            text: batch.expiry-text + " · " + batch.unit-cost;
+                            font-size: 0.8125rem;
+                            color: Theme.ink-2;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            text: batch.received-text;
+                            font-size: 0.75rem;
+                            color: Theme.ink-2;
+                            overflow: elide;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+
+                        if batch.tag-text != "" : HorizontalLayout {
+                            alignment: end;
+
+                            StatusPill {
+                                text: batch.tag-text;
+                                tone: batch.tag-tone;
+                            }
+                        }
+
+                        if batch.can-discard : HorizontalLayout {
+                            alignment: end;
+
+                            AppButton {
+                                text: "Discard";
+                                clicked => { InventoryActions.open-discard-batch(batch-idx); }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+            }
+        }
+
+        if InventoryState.batches.length == 0 : Text {
+            vertical-stretch: 1;
+            text: "No stock batches recorded yet. Use + Receive Batch to add the first one.";
+            wrap: word-wrap;
+            font-size: 0.8125rem;
+            color: Theme.ink-2;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
