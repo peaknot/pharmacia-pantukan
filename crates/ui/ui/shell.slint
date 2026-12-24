@@ -4,7 +4,7 @@ import { InventoryState, InventoryActions } from "globals.slint";
 import { AppScreen, AppState, AppActions, PosState, PosActions } from "pos_globals.slint";
 import { ELoadState, ELoadActions } from "eload_globals.slint";
 import { SalesState } from "sales_globals.slint";
-import { Layout, Nav, SettingsState } from "layout.slint";
+import { Layout, Nav, SettingsState, UpdateState } from "layout.slint";
 
 component BottomTab inherits Rectangle {
     in property <string> label;
@@ -152,6 +152,15 @@ export component TopBar inherits Rectangle {
             }
         }
 
+        if UpdateState.available : VerticalLayout {
+            alignment: center;
+
+            update-pill-btn := AppButton {
+                text: "Update";
+                clicked => { SettingsState.open = true; }
+            }
+        }
+
         VerticalLayout {
             alignment: center;
 
@@ -238,6 +247,15 @@ export component CompactAppBar inherits Rectangle {
             PrimaryButton {
                 text: "+ New";
                 clicked => { ELoadActions.open-create-promo(); }
+            }
+        }
+
+        if UpdateState.available : VerticalLayout {
+            alignment: center;
+
+            compact-update-pill-btn := AppButton {
+                text: "Update";
+                clicked => { SettingsState.open = true; }
             }
         }
 

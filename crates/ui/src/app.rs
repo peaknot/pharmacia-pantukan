@@ -1775,10 +1775,38 @@ pub fn bind_updates(
             return;
         };
         let url = ui.global::<UpdateState>().get_download_url();
-        if !url.is_empty()
-            && update::is_allowed_download_url(url.as_str(), update::ALLOWED_DOWNLOAD_PREFIX)
-        {
-            let _ = open_url(url.as_str());
+        if url.is_empty() {
+            return;
+        }
+        if !update::is_allowed_download_url(url.as_str(), update::ALLOWED_DOWNLOAD_PREFIX) {
+            tracing::warn!(
+                target: "pharmacia_ui::update",
+                url = url.as_str(),
+                "update download blocked",
+            );
+            return;
+        }
+        let settings_state = ui.global::<SettingsState>();
+        match open_url(url.as_str()) {
+            Ok(()) => {
+                settings_state.set_error_text(SharedString::default());
+                tracing::info!(
+                    target: "pharmacia_ui::update",
+                    url = url.as_str(),
+                    "update download opened",
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    target: "pharmacia_ui::update",
+                    url = url.as_str(),
+                    error = err.as_str(),
+                    "update download open failed",
+                );
+                settings_state.set_error_text(slint::format!(
+                    "Couldn't open the browser. Download it from: {url}"
+                ));
+            }
         }
     });
 }

@@ -5,6 +5,8 @@ import {
     Layout,
     SettingsState,
     SettingsActions,
+    UpdateState,
+    UpdateActions,
 } from "layout.slint";
 import { PrimaryButton, AppButton, SegmentedControl, ErrorBox, ModalFrame } from "components.slint";
 
@@ -165,6 +167,76 @@ export component SettingsModal inherits ModalFrame {
                     font-size: 0.75rem;
                     color: Theme.ink-2;
                     vertical-alignment: center;
+                }
+            }
+        }
+
+        SettingGroup {
+            label: "Updates";
+            hint: "Checks once when the app starts. Needs internet.";
+
+            VerticalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Pharmacia Pantukan \{UpdateState.current-version}";
+                    font-size: 0.8125rem;
+                    color: Theme.ink-2;
+                }
+
+                if UpdateState.status-text != "" : Rectangle {
+                    private property <BadgeTone> status-tone:
+                        UpdateState.available ? BadgeTone.good : BadgeTone.neutral;
+                    background: Theme.badge-bg(self.status-tone);
+                    border-radius: 6px;
+                    height: update-status-label.preferred-height + 16px;
+
+                    update-status-label := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: UpdateState.status-text;
+                        wrap: word-wrap;
+                        font-size: 0.8125rem;
+                        font-weight: 600;
+                        color: Theme.badge-fg(parent.status-tone);
+                        vertical-alignment: center;
+                    }
+                }
+
+                if UpdateState.notes-text != "" : Rectangle {
+                    background: Theme.surface-alt;
+                    border-color: Theme.border;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    height: update-notes-label.preferred-height + 16px;
+
+                    update-notes-label := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: UpdateState.notes-text;
+                        wrap: word-wrap;
+                        font-size: 0.8125rem;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if UpdateState.available : HorizontalLayout {
+                    alignment: start;
+
+                    download-update-btn := PrimaryButton {
+                        text: "Download \{UpdateState.latest-version}";
+                        clicked => { UpdateActions.open-download(); }
+                    }
+                }
+
+                update-check-control := SegmentedControl {
+                    options: ["On", "Off"];
+                    current-index: UpdateState.check-enabled ? 0 : 1;
+                    selected(idx) => {
+                        UpdateState.check-enabled = idx == 0;
+                        SettingsActions.save();
+                    }
                 }
             }
         }

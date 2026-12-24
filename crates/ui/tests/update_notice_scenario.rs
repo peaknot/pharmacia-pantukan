@@ -1,11 +1,48 @@
+use std::io::{self, Write};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use pharmacia_ui::settings::{self, Settings};
 use pharmacia_ui::update::{self, ReleaseInfo, UpdateStatus, Version};
-use pharmacia_ui::{MainWindow, UpdateState, app};
-use slint::ComponentHandle;
+use pharmacia_ui::{MainWindow, SettingsState, UpdateActions, UpdateState, app};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PlatformError, WindowAdapter};
+use slint::{ComponentHandle, SharedString};
+
+#[derive(Clone, Default)]
+struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+impl SharedBuf {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+struct BufGuard(Arc<Mutex<Vec<u8>>>);
+
+impl Write for BufGuard {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn capture_logs(f: impl FnOnce()) -> String {
+    let buf = SharedBuf::default();
+    let writer_buf = buf.0.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || BufGuard(writer_buf.clone()))
+        .finish();
+    tracing::subscriber::with_default(subscriber, f);
+    buf.text()
+}
 
 struct HeadlessPlatform;
 
@@ -148,4 +185,69 @@ fn update_result_after_window_closed_is_dropped() {
     handle
         .join()
         .expect("update-check thread must not panic after window drop");
+}
+
+#[test]
+fn open_download_ignores_disallowed_url() {
+    ensure_headless_platform();
+    let ui = MainWindow::new().expect("main window");
+    app::bind_updates(&ui, true, |_| {
+        panic!("browser must not be called for disallowed or empty URL")
+    });
+
+    let empty_logs = capture_logs(|| {
+        ui.global::<UpdateActions>().invoke_open_download();
+    });
+    assert!(
+        empty_logs.is_empty(),
+        "empty URL should do nothing, got: {empty_logs}"
+    );
+
+    ui.global::<UpdateState>()
+        .set_download_url(SharedString::from("https://evil.example/x.apk"));
+    let blocked_logs = capture_logs(|| {
+        ui.global::<UpdateActions>().invoke_open_download();
+    });
+    assert!(
+        blocked_logs.contains("WARN") && blocked_logs.contains("update download blocked"),
+        "expected WARN update download blocked log, got: {blocked_logs}"
+    );
+    assert_eq!(ui.global::<SettingsState>().get_error_text().as_str(), "");
+}
+
+#[test]
+fn open_download_opens_allowed_url_and_surfaces_browser_error() {
+    ensure_headless_platform();
+    let ui = MainWindow::new().expect("main window");
+    let allowed_url = format!(
+        "{}v9.0.0/pharmacia-pantukan.apk",
+        update::ALLOWED_DOWNLOAD_PREFIX
+    );
+
+    app::bind_updates(&ui, true, |_| Err("xdg-open missing".into()));
+    ui.global::<UpdateState>()
+        .set_download_url(allowed_url.as_str().into());
+    let fail_logs = capture_logs(|| {
+        ui.global::<UpdateActions>().invoke_open_download();
+    });
+    assert!(
+        fail_logs.contains("WARN") && fail_logs.contains("update download open failed"),
+        "expected WARN update download open failed log, got: {fail_logs}"
+    );
+    assert_eq!(
+        ui.global::<SettingsState>().get_error_text().as_str(),
+        format!("Couldn't open the browser. Download it from: {allowed_url}")
+    );
+
+    app::bind_updates(&ui, true, |_| Ok(()));
+    ui.global::<UpdateState>()
+        .set_download_url(allowed_url.as_str().into());
+    let ok_logs = capture_logs(|| {
+        ui.global::<UpdateActions>().invoke_open_download();
+    });
+    assert!(
+        ok_logs.contains("INFO") && ok_logs.contains("update download opened"),
+        "expected INFO update download opened log, got: {ok_logs}"
+    );
+    assert_eq!(ui.global::<SettingsState>().get_error_text().as_str(), "");
 }
