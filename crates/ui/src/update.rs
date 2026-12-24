@@ -8,9 +8,9 @@ use crate::MainWindow;
 use crate::paths::Platform;
 
 pub const DEFAULT_MANIFEST_URL: &str =
-    "https://github.com/<owner>/<repo>/releases/latest/download/latest.conf";
+    "https://github.com/peaknot/pharmacia-pantukan/releases/latest/download/latest.conf";
 pub const ALLOWED_DOWNLOAD_PREFIX: &str =
-    "https://github.com/<owner>/<repo>/releases/download/";
+    "https://github.com/peaknot/pharmacia-pantukan/releases/download/";
 pub const MAX_MANIFEST_NOTES: usize = 5;
 pub const UPDATE_URL_ENV: &str = "PHARMACIA_UPDATE_URL";
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);

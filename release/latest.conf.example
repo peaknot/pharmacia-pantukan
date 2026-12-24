@@ -1,0 +1,7 @@
+# Pharmacia Pantukan latest release
+version = 0.2.0
+note = Faster product search
+note = Fixed refund rounding on mixed batches
+linux_url = https://github.com/peaknot/pharmacia-pantukan/releases/download/v0.2.0/pharmacia-pantukan-linux
+windows_url = https://github.com/peaknot/pharmacia-pantukan/releases/download/v0.2.0/pharmacia-pantukan-windows.exe
+android_url = https://github.com/peaknot/pharmacia-pantukan/releases/download/v0.2.0/pharmacia-pantukan.apk
