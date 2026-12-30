@@ -1,5 +1,5 @@
 import { Theme, BadgeTone } from "theme.slint";
-import { StatusPill, PrimaryButton, AppButton, IconButton, NavTab } from "components.slint";
+import { StatusPill, PrimaryButton, AppButton, GhostButton, IconButton, NavTab } from "components.slint";
 import { InventoryState, InventoryActions } from "globals.slint";
 import { AppScreen, AppState, AppActions, PosState, PosActions } from "pos_globals.slint";
 import { ELoadState, ELoadActions } from "eload_globals.slint";
@@ -127,7 +127,7 @@ export component TopBar inherits Rectangle {
             VerticalLayout {
                 alignment: center;
 
-                new-sale-btn := PrimaryButton {
+                new-sale-btn := AppButton {
                     text: "+ New Sale";
                     clicked => { PosActions.new-sale(); }
                 }
@@ -191,7 +191,7 @@ export component CompactAppBar inherits Rectangle {
         if Nav.detail-open() : VerticalLayout {
             alignment: center;
 
-            compact-back-btn := AppButton {
+            compact-back-btn := GhostButton {
                 text: "‹ Back";
                 clicked => { Nav.back(); }
             }
@@ -225,7 +225,7 @@ export component CompactAppBar inherits Rectangle {
             VerticalLayout {
                 alignment: center;
 
-                PrimaryButton {
+                AppButton {
                     text: "+ New";
                     clicked => { PosActions.new-sale(); }
                 }
@@ -389,8 +389,10 @@ export component StatusBar inherits Rectangle {
             VerticalLayout {
                 alignment: center;
 
-                AppButton {
-                    text: "Dismiss";
+                IconButton {
+                    icon: @image-url("icons/close.svg");
+                    label-accessible: "Dismiss";
+                    size: Layout.touch ? 40px : 28px;
                     clicked => { root.dismiss-banner(); }
                 }
             }
@@ -432,8 +434,11 @@ export component BannerStrip inherits Rectangle {
         VerticalLayout {
             alignment: center;
 
-            AppButton {
-                text: "Dismiss";
+            IconButton {
+                icon: @image-url("icons/close.svg");
+                label-accessible: "Dismiss";
+                icon-color: Theme.badge-fg(root.tone);
+                icon-hover-color: Theme.badge-fg(root.tone);
                 clicked => { root.dismiss(); }
             }
         }

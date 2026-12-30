@@ -176,8 +176,6 @@ component SystemSettingsPane inherits VerticalLayout {
 
             Rectangle {
                 background: Theme.surface-alt;
-                border-color: Theme.border;
-                border-width: 1px;
                 border-radius: 6px;
                 height: db-path-label.preferred-height + 16px;
 
@@ -226,8 +224,6 @@ component SystemSettingsPane inherits VerticalLayout {
 
         Rectangle {
             background: Theme.surface-alt;
-            border-color: Theme.border;
-            border-width: 1px;
             border-radius: 6px;
             height: log-dir-label.preferred-height + 16px;
 
@@ -277,8 +273,6 @@ component SystemSettingsPane inherits VerticalLayout {
 
             if UpdateState.notes-text != "" : Rectangle {
                 background: Theme.surface-alt;
-                border-color: Theme.border;
-                border-width: 1px;
                 border-radius: 6px;
                 height: update-notes-label.preferred-height + 16px;
 
@@ -333,15 +327,6 @@ export component SettingsModal inherits ModalFrame {
 
         if SettingsState.error-text != "" : ErrorBox {
             text: SettingsState.error-text;
-        }
-
-        HorizontalLayout {
-            alignment: end;
-
-            done-settings-btn := PrimaryButton {
-                text: "Done";
-                clicked => { SettingsState.open = false; }
-            }
         }
     }
 }

@@ -281,8 +281,9 @@ fn ten_consecutive_keyboard_checkouts_cover_search_eload_modals_draft_qty_hold_a
     assert_eq!(pos.get_modal(), PosModalKind::None);
     assert_eq!(pos.get_loads().row_count(), 0);
 
-    // After modal unmount focus resets to none; 3 Tabs reach pos-search-input.
-    press_tabs(&msw, 3);
+    // After modal unmount focus resets to none; 4 Tabs reach pos-search-input
+    // (Held Sales, + New Sale, Settings gear, search input).
+    press_tabs(&msw, 4);
     type_text(&msw, "ibu");
     assert_eq!(pos.get_search_query().as_str(), "ibu");
     send_key(&msw, Key::Return);
@@ -327,7 +328,8 @@ fn ten_consecutive_keyboard_checkouts_cover_search_eload_modals_draft_qty_hold_a
     assert_eq!(pos.get_modal(), PosModalKind::HeldSales);
     assert_eq!(pos.get_held_sales().row_count(), 1);
     render_frame(&msw);
-    press_tabs(&msw, 1);
+    // 1st Tab focuses the modal Close X button; 2nd Tab focuses the row Resume button.
+    press_tabs(&msw, 2);
     send_key(&msw, Key::Return);
     assert_eq!(pos.get_modal(), PosModalKind::None);
     assert_eq!(pos.get_sale_label().as_str(), "Sale #7");
@@ -383,9 +385,9 @@ fn ten_consecutive_keyboard_checkouts_cover_search_eload_modals_draft_qty_hold_a
     render_frame(&msw);
     assert_eq!(pos.get_total_text().as_str(), "₱64.00");
 
-    // ResolveLoadModal unmounted -> focus is none; 3 Tabs to search + 11 Tabs to cash-input
+    // ResolveLoadModal unmounted -> focus is none; 4 Tabs to search + 11 Tabs to cash-input
     // (Cancel is disabled because this sale has a Sent e-load).
-    press_tabs(&msw, 14);
+    press_tabs(&msw, 15);
     type_text(&msw, "100");
     assert_eq!(pos.get_cash_input().as_str(), "100");
     assert_eq!(pos.get_change_text().as_str(), "₱36.00");
@@ -583,18 +585,18 @@ fn compact_filter_bars_stay_single_row_scroll_horizontally_and_switch_filters() 
 
     let pos = ui.global::<PosState>();
     let actions = ui.global::<PosActions>();
-    let accent = Rgb8Pixel::new(0x0E, 0x6B, 0x50);
+    let accent_tint = Rgb8Pixel::new(0xE6, 0xF4, 0xEF);
 
     // 1. Initial POS "All" chip must span min-width 72px (x=12..83, y=124..160).
     let (width, _height, pixels) = render_frame_pixels(&msw);
     assert_eq!(
         pixels[142 * width as usize + 20],
-        accent,
+        accent_tint,
         "POS 'All' chip should start at x=12"
     );
     assert_eq!(
         pixels[142 * width as usize + 76],
-        accent,
+        accent_tint,
         "POS 'All' chip should have uniform min-width >= 72px (not a narrow circle)"
     );
 
@@ -614,12 +616,12 @@ fn compact_filter_bars_stay_single_row_scroll_horizontally_and_switch_filters() 
     let (width, _height, pixels) = render_frame_pixels(&msw);
     assert_eq!(pos.get_category_index(), 0);
     let px = pixels[142 * width as usize + 20];
-    let dr = px.r.abs_diff(accent.r);
-    let dg = px.g.abs_diff(accent.g);
-    let db = px.b.abs_diff(accent.b);
+    let dr = px.r.abs_diff(accent_tint.r);
+    let dg = px.g.abs_diff(accent_tint.g);
+    let db = px.b.abs_diff(accent_tint.b);
     assert!(
         dr <= 8 && dg <= 8 && db <= 8,
-        "clearing filters should scroll 'All' back into view (got {px:?}, expected ~{accent:?})"
+        "clearing filters should scroll 'All' back into view (got {px:?}, expected ~{accent_tint:?})"
     );
 
     // 2. AddLoadModal "Load type" uses equal-width SegmentedControl ("Regular Load" | "Promo").

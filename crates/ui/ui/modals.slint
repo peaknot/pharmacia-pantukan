@@ -231,6 +231,7 @@ export component DiscardBatchModal inherits ModalFrame {
 
             confirm-discard-btn := PrimaryButton {
                 text: "Confirm discard";
+                destructive: true;
                 clicked => { InventoryActions.confirm-discard-batch(); }
             }
         }

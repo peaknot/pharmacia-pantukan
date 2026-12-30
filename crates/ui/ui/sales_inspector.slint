@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
 import { Layout } from "layout.slint";
-import { StatusPill, PrimaryButton } from "components.slint";
+import { StatusPill, AppButton } from "components.slint";
 import { SalesState, SalesActions } from "sales_globals.slint";
 
 component Metric inherits VerticalLayout {
@@ -94,7 +94,7 @@ export component SalesInspectorPane inherits Rectangle {
                 VerticalLayout {
                     alignment: start;
 
-                    open-refund-btn := PrimaryButton {
+                    open-refund-btn := AppButton {
                         text: "Refund";
                         enabled: SalesState.detail.can-refund;
                         clicked => { SalesActions.open-refund(); }

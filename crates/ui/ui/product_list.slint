@@ -1,7 +1,7 @@
 import { LineEdit, ComboBox, ListView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
 import { Layout, Nav } from "layout.slint";
-import { StatusPill, FilterChipBar, PrimaryButton, AppButton } from "components.slint";
+import { StatusPill, FilterChipBar, AppButton } from "components.slint";
 import { InventoryState, InventoryActions, ProductRow } from "globals.slint";
 
 component ProductRowItem inherits Rectangle {
@@ -379,16 +379,10 @@ export component ProductListPane inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: center;
-                    spacing: 8px;
 
                     AppButton {
                         text: "Clear filters";
                         clicked => { InventoryActions.clear-filters(); }
-                    }
-
-                    PrimaryButton {
-                        text: "+ New Product";
-                        clicked => { InventoryActions.open-create-product(); }
                     }
                 }
             }

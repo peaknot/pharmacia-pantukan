@@ -1,7 +1,7 @@
 import { LineEdit, ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Layout } from "layout.slint";
-import { StatusPill, FilterChipBar, PrimaryButton, AppButton } from "components.slint";
+import { StatusPill, FilterChipBar, AppButton } from "components.slint";
 import { PosState, PosActions, PosProductRow } from "pos_globals.slint";
 
 component PosCatalogRowItem inherits Rectangle {
@@ -233,7 +233,7 @@ export component PosCatalogPane inherits Rectangle {
                     }
                 }
 
-                add-eload-btn := PrimaryButton {
+                add-eload-btn := AppButton {
                     text: "+ Add E-Load";
                     enabled: !PosState.is-paused;
                     clicked => { PosActions.open-add-load(); }

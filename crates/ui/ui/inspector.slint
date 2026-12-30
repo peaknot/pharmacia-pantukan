@@ -1,7 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
 import { Layout } from "layout.slint";
-import { StatusPill, PrimaryButton, AppButton } from "components.slint";
+import { StatusPill, AppButton } from "components.slint";
 import { InventoryState, InventoryActions } from "globals.slint";
 
 component Metric inherits VerticalLayout {
@@ -191,7 +191,7 @@ export component ProductInspectorPane inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            receive-batch-btn := PrimaryButton {
+            receive-batch-btn := AppButton {
                 text: "+ Receive Batch";
                 clicked => { InventoryActions.open-receive-batch(); }
             }

@@ -1,7 +1,7 @@
 import { LineEdit, ComboBox, ListView, ScrollView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
 import { Layout } from "layout.slint";
-import { StatusPill, FilterChipBar, PrimaryButton, AppButton, ErrorBox } from "components.slint";
+import { StatusPill, FilterChipBar, AppButton, ErrorBox } from "components.slint";
 import { ELoadState, ELoadActions, ELoadPromoRow } from "eload_globals.slint";
 
 component ELoadPromoRowItem inherits Rectangle {
@@ -290,16 +290,10 @@ export component ELoadPromoPane inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: center;
-                    spacing: 8px;
 
                     AppButton {
                         text: "Clear filters";
                         clicked => { ELoadActions.clear-filters(); }
-                    }
-
-                    PrimaryButton {
-                        text: "+ New Promo";
-                        clicked => { ELoadActions.open-create-promo(); }
                     }
                 }
             }
@@ -387,7 +381,7 @@ export component ELoadMarkupPane inherits Rectangle {
                             accepted => { ELoadActions.save-smart-markup(); }
                         }
 
-                        save-smart-markup-btn := PrimaryButton {
+                        save-smart-markup-btn := AppButton {
                             text: "Save";
                             clicked => { ELoadActions.save-smart-markup(); }
                         }
@@ -440,7 +434,7 @@ export component ELoadMarkupPane inherits Rectangle {
                             accepted => { ELoadActions.save-globe-markup(); }
                         }
 
-                        save-globe-markup-btn := PrimaryButton {
+                        save-globe-markup-btn := AppButton {
                             text: "Save";
                             clicked => { ELoadActions.save-globe-markup(); }
                         }

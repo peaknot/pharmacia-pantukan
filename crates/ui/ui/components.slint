@@ -34,7 +34,7 @@ export component FilterChip inherits Rectangle {
     horizontal-stretch: 0;
     width: max(Layout.touch ? 72px : 60px, chip-box.preferred-width);
     height: max(Layout.touch ? 36px : 30px, chip-box.preferred-height);
-    background: root.active ? Theme.accent : (touch.has-hover ? Theme.surface-alt : Theme.surface);
+    background: root.active ? Theme.accent-tint : (touch.has-hover ? Theme.surface-alt : Theme.surface);
     border-color: root.active ? Theme.accent : Theme.border;
     border-width: 1px;
     border-radius: Theme.radius;
@@ -52,7 +52,7 @@ export component FilterChip inherits Rectangle {
 
         Text {
             text: root.label;
-            color: root.active ? #FFFFFF : Theme.ink;
+            color: root.active ? Theme.badge-fg(BadgeTone.good) : Theme.ink;
             font-size: 0.8125rem;
             font-weight: root.active ? 700 : 600;
             horizontal-alignment: center;
@@ -115,11 +115,15 @@ export component FilterChipBar inherits Rectangle {
 export component PrimaryButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
+    in property <bool> destructive: false;
     callback clicked();
 
     forward-focus: focus-scope;
 
-    background: (root.enabled && touch.has-hover) ? Theme.accent-hover : Theme.accent;
+    private property <brush> fill: root.destructive ? Theme.danger : Theme.accent;
+    private property <brush> fill-hover: root.destructive ? Theme.danger-hover : Theme.accent-hover;
+
+    background: (root.enabled && touch.has-hover) ? root.fill-hover : root.fill;
     opacity: root.enabled ? 1.0 : 0.5;
     border-radius: 6px;
     border-width: focus-scope.has-focus ? 2px : 0px;
@@ -189,23 +193,86 @@ export component AppButton inherits Rectangle {
     }
 }
 
+export component GhostButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    forward-focus: focus-scope;
+
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    min-height: Layout.touch-target;
+    preferred-width: label.preferred-width + 20px;
+    border-radius: 6px;
+    border-width: focus-scope.has-focus ? 2px : 0px;
+    border-color: Theme.ink;
+    background: (root.enabled && touch.pressed) ? Theme.surface-alt
+        : (root.enabled && touch.has-hover) ? Theme.hover
+        : transparent;
+    opacity: root.enabled ? 1.0 : 0.5;
+    animate background { duration: 150ms; }
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    focus-scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => {
+            if (root.enabled && (event.text == Key.Return || event.text == " ")) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    label := Text {
+        text: root.text;
+        color: Theme.ink;
+        font-size: 0.9375rem;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> glyph;
     in property <string> label-accessible;
     in property <bool> enabled: true;
+    in property <length> size: Layout.touch ? Layout.touch-target : 36px;
+    in property <brush> icon-color: Theme.ink-2;
+    in property <brush> icon-hover-color: Theme.ink;
     callback clicked();
 
-    private property <length> box-size: Layout.touch ? Layout.touch-target : 36px;
+    forward-focus: focus-scope;
 
-    width: root.box-size;
-    height: root.box-size;
+    width: root.size;
+    height: root.size;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     border-radius: 6px;
-    border-width: 1px;
-    border-color: Theme.border;
-    background: (root.enabled && touch.has-hover) ? Theme.hover : Theme.surface;
+    border-width: focus-scope.has-focus ? 2px : 0px;
+    border-color: Theme.ink;
+    background: (root.enabled && touch.pressed) ? Theme.surface-alt
+        : (root.enabled && touch.has-hover) ? Theme.hover
+        : transparent;
     opacity: root.enabled ? 1.0 : 0.5;
     animate background { duration: 150ms; }
 
@@ -218,11 +285,24 @@ export component IconButton inherits Rectangle {
         }
     }
 
+    focus-scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => {
+            if (root.enabled && (event.text == Key.Return || event.text == " ")) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
     if root.icon.width > 0 && root.icon.height > 0 : Image {
-        width: 18px;
-        height: 18px;
+        width: root.size < 32px ? 16px : 18px;
+        height: root.size < 32px ? 16px : 18px;
         source: root.icon;
-        colorize: Theme.ink-2;
+        colorize: (root.enabled && touch.has-hover) ? root.icon-hover-color : root.icon-color;
     }
 
     if root.glyph != "" : Text {
@@ -274,8 +354,6 @@ export component SegmentedControl inherits Rectangle {
 
     height: Layout.touch ? Layout.touch-target : 36px;
     background: Theme.surface-alt;
-    border-color: Theme.border;
-    border-width: 1px;
     border-radius: 8px;
 
     HorizontalLayout {
@@ -286,13 +364,15 @@ export component SegmentedControl inherits Rectangle {
             preferred-width: 0px;
             horizontal-stretch: 1;
             border-radius: 6px;
-            background: idx == root.current-index ? Theme.accent
+            border-width: idx == root.current-index ? 1px : 0px;
+            border-color: Theme.border;
+            background: idx == root.current-index ? Theme.surface-raised
                 : (seg-touch.has-hover ? Theme.hover : transparent);
             animate background { duration: 150ms; }
 
             Text {
                 text: option;
-                color: idx == root.current-index ? #FFFFFF : Theme.ink;
+                color: idx == root.current-index ? Theme.ink : Theme.ink-2;
                 font-size: 0.8125rem;
                 font-weight: idx == root.current-index ? 700 : 600;
                 horizontal-alignment: center;
@@ -443,8 +523,8 @@ export component ModalFrame inherits Rectangle {
             VerticalLayout {
                 header := HorizontalLayout {
                     padding-left: Layout.compact ? 16px : 24px;
-                    padding-right: Layout.compact ? 16px : 24px;
-                    padding-top: Layout.compact ? 12px : 24px;
+                    padding-right: 16px;
+                    padding-top: Layout.compact ? 12px : 16px;
                     padding-bottom: Layout.compact ? 12px : 8px;
                     spacing: 12px;
 
@@ -458,7 +538,7 @@ export component ModalFrame inherits Rectangle {
                         overflow: elide;
                     }
 
-                    if Layout.compact : IconButton {
+                    IconButton {
                         icon: @image-url("icons/close.svg");
                         label-accessible: "Close";
                         clicked => { root.escape(); }

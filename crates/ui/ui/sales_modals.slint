@@ -227,6 +227,7 @@ export component RefundModal inherits ModalFrame {
 
             confirm-refund-btn := PrimaryButton {
                 text: "Confirm Refund";
+                destructive: true;
                 clicked => { SalesActions.submit-refund(); }
             }
         }
