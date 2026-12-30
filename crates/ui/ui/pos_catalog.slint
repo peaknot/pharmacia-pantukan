@@ -1,7 +1,7 @@
 import { LineEdit, ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Layout } from "layout.slint";
-import { StatusPill, FilterChip, PrimaryButton, AppButton } from "components.slint";
+import { StatusPill, FilterChipBar, PrimaryButton, AppButton } from "components.slint";
 import { PosState, PosActions, PosProductRow } from "pos_globals.slint";
 
 component PosCatalogRowItem inherits Rectangle {
@@ -201,10 +201,13 @@ export component PosCatalogPane inherits Rectangle {
 
         // Toolbar
         VerticalLayout {
-            padding: Layout.pad;
+            padding-top: Layout.pad;
+            padding-bottom: Layout.pad;
             spacing: 12px;
 
             HorizontalLayout {
+                padding-left: Layout.pad;
+                padding-right: Layout.pad;
                 spacing: 8px;
 
                 FocusScope {
@@ -237,16 +240,13 @@ export component PosCatalogPane inherits Rectangle {
                 }
             }
 
-            FlexboxLayout {
-                spacing: 8px;
-
-                for name[i] in ["All", "Medicine", "Cosmetics", "Food", "Beverage", "Misc"] : FilterChip {
-                    label: name;
-                    active: PosState.category-index == i;
-                    clicked => {
-                        PosState.category-index = i;
-                        PosActions.category-changed(i);
-                    }
+            FilterChipBar {
+                side-padding: Layout.pad;
+                options: ["All", "Medicine", "Cosmetics", "Food", "Beverage", "Misc"];
+                current-index: PosState.category-index;
+                selected(i) => {
+                    PosState.category-index = i;
+                    PosActions.category-changed(i);
                 }
             }
         }

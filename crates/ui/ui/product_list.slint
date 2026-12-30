@@ -1,7 +1,7 @@
 import { LineEdit, ComboBox, ListView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
 import { Layout, Nav } from "layout.slint";
-import { StatusPill, FilterChip, PrimaryButton, AppButton } from "components.slint";
+import { StatusPill, FilterChipBar, PrimaryButton, AppButton } from "components.slint";
 import { InventoryState, InventoryActions, ProductRow } from "globals.slint";
 
 component ProductRowItem inherits Rectangle {
@@ -202,10 +202,13 @@ export component ProductListPane inherits Rectangle {
         height: parent.height;
         // Toolbar
         VerticalLayout {
-            padding: Layout.pad;
+            padding-top: Layout.pad;
+            padding-bottom: Layout.pad;
             spacing: 12px;
 
             if root.width >= 500px : FlexboxLayout {
+                padding-left: Layout.pad;
+                padding-right: Layout.pad;
                 alignment: stretch;
                 spacing: 8px;
 
@@ -251,6 +254,8 @@ export component ProductListPane inherits Rectangle {
             }
 
             if root.width < 500px : VerticalLayout {
+                padding-left: Layout.pad;
+                padding-right: Layout.pad;
                 spacing: 8px;
 
                 HorizontalLayout {
@@ -300,16 +305,13 @@ export component ProductListPane inherits Rectangle {
                 }
             }
 
-            FlexboxLayout {
-                spacing: 8px;
-
-                for name[i] in ["All", "Out of stock", "Expired", "Expiring ≤ 30d", "Expiring ≤ 90d"] : FilterChip {
-                    label: name;
-                    active: InventoryState.preset-index == i;
-                    clicked => {
-                        InventoryState.preset-index = i;
-                        InventoryActions.preset-changed(i);
-                    }
+            FilterChipBar {
+                side-padding: Layout.pad;
+                options: ["All", "Out of stock", "Expired", "Expiring ≤ 30d", "Expiring ≤ 90d"];
+                current-index: InventoryState.preset-index;
+                selected(i) => {
+                    InventoryState.preset-index = i;
+                    InventoryActions.preset-changed(i);
                 }
             }
         }

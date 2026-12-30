@@ -1,7 +1,7 @@
 import { LineEdit, ListView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
 import { Layout, Nav } from "layout.slint";
-import { StatusPill, FilterChip, AppButton } from "components.slint";
+import { StatusPill, SegmentedControl, AppButton } from "components.slint";
 import { SalesState, SalesActions, CompletedSaleRow } from "sales_globals.slint";
 
 component SaleRowItem inherits Rectangle {
@@ -182,17 +182,19 @@ export component SalesListPane inherits Rectangle {
                 }
             }
 
-            FlexboxLayout {
-                spacing: 8px;
-
-                for name[i] in ["Today", "7 Days", "All"] : FilterChip {
-                    label: name;
-                    active: SalesState.date-filter-index == i;
-                    clicked => {
+            HorizontalLayout {
+                SegmentedControl {
+                    horizontal-stretch: 1;
+                    max-width: Layout.compact ? 10000px : 320px;
+                    options: ["Today", "7 Days", "All"];
+                    current-index: SalesState.date-filter-index;
+                    selected(i) => {
                         SalesState.date-filter-index = i;
                         SalesActions.date-filter-changed(i);
                     }
                 }
+
+                if !Layout.compact : Rectangle { horizontal-stretch: 1; }
             }
         }
 

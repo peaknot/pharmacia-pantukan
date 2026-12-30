@@ -1,7 +1,7 @@
 import { LineEdit, ComboBox, ListView, ScrollView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
 import { Layout } from "layout.slint";
-import { StatusPill, FilterChip, PrimaryButton, AppButton, ErrorBox } from "components.slint";
+import { StatusPill, FilterChipBar, PrimaryButton, AppButton, ErrorBox } from "components.slint";
 import { ELoadState, ELoadActions, ELoadPromoRow } from "eload_globals.slint";
 
 component ELoadPromoRowItem inherits Rectangle {
@@ -193,10 +193,13 @@ export component ELoadPromoPane inherits Rectangle {
 
         // Toolbar
         VerticalLayout {
-            padding: Layout.pad;
+            padding-top: Layout.pad;
+            padding-bottom: Layout.pad;
             spacing: 12px;
 
             FlexboxLayout {
+                padding-left: Layout.pad;
+                padding-right: Layout.pad;
                 alignment: stretch;
                 spacing: 8px;
 
@@ -217,16 +220,13 @@ export component ELoadPromoPane inherits Rectangle {
                 }
             }
 
-            FlexboxLayout {
-                spacing: 8px;
-
-                for name[i] in ["All", "Smart", "TNT", "Globe", "TM"] : FilterChip {
-                    label: name;
-                    active: ELoadState.brand-index == i;
-                    clicked => {
-                        ELoadState.brand-index = i;
-                        ELoadActions.brand-changed(i);
-                    }
+            FilterChipBar {
+                side-padding: Layout.pad;
+                options: ["All", "Smart", "TNT", "Globe", "TM"];
+                current-index: ELoadState.brand-index;
+                selected(i) => {
+                    ELoadState.brand-index = i;
+                    ELoadActions.brand-changed(i);
                 }
             }
         }

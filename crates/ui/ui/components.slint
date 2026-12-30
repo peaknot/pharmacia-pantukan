@@ -31,14 +31,20 @@ export component FilterChip inherits Rectangle {
     in property <bool> active;
     callback clicked();
 
-    min-height: Layout.touch ? 38px : 30px;
+    horizontal-stretch: 0;
+    width: max(Layout.touch ? 72px : 60px, chip-box.preferred-width);
+    height: max(Layout.touch ? 36px : 30px, chip-box.preferred-height);
     background: root.active ? Theme.accent : (touch.has-hover ? Theme.surface-alt : Theme.surface);
     border-color: root.active ? Theme.accent : Theme.border;
     border-width: 1px;
-    border-radius: Layout.touch ? 19px : 14px;
+    border-radius: Theme.radius;
     animate background { duration: 150ms; }
 
-    HorizontalLayout {
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    chip-box := HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
         padding-top: 6px;
@@ -48,6 +54,8 @@ export component FilterChip inherits Rectangle {
             text: root.label;
             color: root.active ? #FFFFFF : Theme.ink;
             font-size: 0.8125rem;
+            font-weight: root.active ? 700 : 600;
+            horizontal-alignment: center;
             vertical-alignment: center;
         }
     }
@@ -55,6 +63,52 @@ export component FilterChip inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+export component FilterChipBar inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current-index: 0;
+    in property <length> side-padding: 0px;
+    callback selected(int);
+
+    height: chip-row.preferred-height;
+    vertical-stretch: 0;
+    clip: true;
+
+    changed current-index => {
+        if (root.current-index == 0 && flick.content-x < 0px) {
+            flick.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.instant);
+        }
+    }
+
+    flick := Flickable {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        content-width: chip-row.preferred-width;
+        content-height: chip-row.preferred-height;
+
+        chip-row := HorizontalLayout {
+            y: 0;
+            width: self.preferred-width;
+            alignment: start;
+            padding-left: root.side-padding;
+            padding-right: root.side-padding;
+            spacing: 8px;
+
+            for option[idx] in root.options : FilterChip {
+                label: option;
+                active: idx == root.current-index;
+                clicked => {
+                    if (root.current-index != idx) {
+                        root.selected(idx);
+                    }
+                    self.ensure-visible(ScrollBehavior.smooth);
+                }
+            }
+        }
     }
 }
 

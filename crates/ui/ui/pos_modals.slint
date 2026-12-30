@@ -1,6 +1,6 @@
 import { LineEdit, ComboBox, ListView } from "std-widgets.slint";
 import { Theme, BadgeTone } from "theme.slint";
-import { PrimaryButton, AppButton, FilterChip, FormRow, ErrorBox, ModalFrame } from "components.slint";
+import { PrimaryButton, AppButton, SegmentedControl, FormRow, ErrorBox, ModalFrame } from "components.slint";
 import { PosState, PosActions, PosModalKind } from "pos_globals.slint";
 
 export component AddLoadModal inherits ModalFrame {
@@ -47,22 +47,11 @@ export component AddLoadModal inherits ModalFrame {
         FormRow {
             label: "Load type";
 
-            FlexboxLayout {
+            SegmentedControl {
                 horizontal-stretch: 1;
-                alignment: start;
-                spacing: 8px;
-
-                FilterChip {
-                    label: "Regular Load";
-                    active: !PosState.load-is-promo;
-                    clicked => { PosActions.load-mode-changed(false); }
-                }
-
-                FilterChip {
-                    label: "Promo";
-                    active: PosState.load-is-promo;
-                    clicked => { PosActions.load-mode-changed(true); }
-                }
+                options: ["Regular Load", "Promo"];
+                current-index: PosState.load-is-promo ? 1 : 0;
+                selected(idx) => { PosActions.load-mode-changed(idx == 1); }
             }
         }
 

@@ -13,7 +13,8 @@ use pharmacia_ui::pos::PosController;
 use pharmacia_ui::sales::SalesController;
 use pharmacia_ui::time::Clock;
 use pharmacia_ui::{
-    Layout, LayoutChoice, MainWindow, Nav, PosActions, PosModalKind, PosState, SharedConn, app,
+    AppActions, AppScreen, Layout, LayoutChoice, MainWindow, Nav, PosActions, PosModalKind,
+    PosState, SalesState, SharedConn, app,
 };
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{
@@ -79,6 +80,29 @@ fn click_at(msw: &MinimalSoftwareWindow, x: f32, y: f32) {
     });
     msw.dispatch_event(WindowEvent::PointerReleased {
         position,
+        button: PointerEventButton::Left,
+    });
+    slint::platform::update_timers_and_animations();
+    render_frame(msw);
+}
+
+fn drag_horizontally(msw: &MinimalSoftwareWindow, from_x: f32, to_x: f32, y: f32) {
+    let start = LogicalPosition::new(from_x, y);
+    msw.dispatch_event(WindowEvent::PointerMoved { position: start });
+    msw.dispatch_event(WindowEvent::PointerPressed {
+        position: start,
+        button: PointerEventButton::Left,
+    });
+    let steps = 10;
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let x = from_x + (to_x - from_x) * t;
+        msw.dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+    }
+    msw.dispatch_event(WindowEvent::PointerReleased {
+        position: LogicalPosition::new(to_x, y),
         button: PointerEventButton::Left,
     });
     slint::platform::update_timers_and_animations();
@@ -550,4 +574,77 @@ fn compact_cart_summary_bar_hides_when_empty_and_closes_open_cart_on_clear() {
     assert!(!nav.get_pos_cart());
     assert!(!nav.get_pos_cart_open());
     assert!(!nav.invoke_detail_open());
+}
+
+#[test]
+fn compact_filter_bars_stay_single_row_scroll_horizontally_and_switch_filters() {
+    let (ui, msw, _shared, _clock) = setup_app(PhysicalSize::new(360, 760), LayoutChoice::Compact);
+    assert!(ui.global::<Layout>().get_compact());
+
+    let pos = ui.global::<PosState>();
+    let actions = ui.global::<PosActions>();
+    let accent = Rgb8Pixel::new(0x0E, 0x6B, 0x50);
+
+    // 1. Initial POS "All" chip must span min-width 72px (x=12..83, y=124..160).
+    let (width, _height, pixels) = render_frame_pixels(&msw);
+    assert_eq!(
+        pixels[142 * width as usize + 20],
+        accent,
+        "POS 'All' chip should start at x=12"
+    );
+    assert_eq!(
+        pixels[142 * width as usize + 76],
+        accent,
+        "POS 'All' chip should have uniform min-width >= 72px (not a narrow circle)"
+    );
+
+    // Tap "Medicine" (second chip starts after 12 + 72 + 8 = 92px).
+    click_at(&msw, 124.0, 142.0);
+    assert_eq!(pos.get_category_index(), 1);
+
+    // Horizontally drag left to reveal "Misc" at the end of the single row, then tap it.
+    drag_horizontally(&msw, 320.0, 40.0, 142.0);
+    click_at(&msw, 312.0, 142.0);
+    assert_eq!(pos.get_category_index(), 5);
+
+    // Clearing filters resets category to 0 and snaps "All" back to x=12..83.
+    actions.invoke_clear_filters();
+    render_frame(&msw);
+    slint::platform::update_timers_and_animations();
+    let (width, _height, pixels) = render_frame_pixels(&msw);
+    assert_eq!(pos.get_category_index(), 0);
+    let px = pixels[142 * width as usize + 20];
+    let dr = px.r.abs_diff(accent.r);
+    let dg = px.g.abs_diff(accent.g);
+    let db = px.b.abs_diff(accent.b);
+    assert!(
+        dr <= 8 && dg <= 8 && db <= 8,
+        "clearing filters should scroll 'All' back into view (got {px:?}, expected ~{accent:?})"
+    );
+
+    // 2. AddLoadModal "Load type" uses equal-width SegmentedControl ("Regular Load" | "Promo").
+    actions.invoke_open_add_load();
+    render_frame(&msw);
+    assert!(!pos.get_load_is_promo());
+    click_at(&msw, 270.0, 232.0);
+    assert!(
+        pos.get_load_is_promo(),
+        "tapping right half of Load type SegmentedControl should select Promo"
+    );
+    click_at(&msw, 90.0, 232.0);
+    assert!(
+        !pos.get_load_is_promo(),
+        "tapping left half of Load type SegmentedControl should select Regular Load"
+    );
+    actions.invoke_close_modal();
+    render_frame(&msw);
+
+    // 3. Sales date filter uses equal-width SegmentedControl ("Today" | "7 Days" | "All").
+    ui.global::<AppActions>().invoke_select_screen(AppScreen::Sales);
+    render_frame(&msw);
+    let sales = ui.global::<SalesState>();
+    click_at(&msw, 60.0, 140.0);
+    assert_eq!(sales.get_date_filter_index(), 0);
+    click_at(&msw, 300.0, 140.0);
+    assert_eq!(sales.get_date_filter_index(), 2);
 }
