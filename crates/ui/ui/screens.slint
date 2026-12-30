@@ -36,14 +36,14 @@ export component PosScreen inherits Rectangle {
 
             PosCatalogPane { vertical-stretch: 1; }
 
-            CartSummaryBar {
+            if Nav.pos-has-items : cart-summary-bar := CartSummaryBar {
                 summary-text: root.line-count == 1 ? "1 item" : "\{root.line-count} items";
                 total-text: PosState.total-text;
                 clicked => { Nav.pos-cart = true; }
             }
         }
 
-        if Nav.pos-cart : DetailPage {
+        if Nav.pos-cart-open : pos-cart-detail := DetailPage {
             x: 0;
             y: 0;
             width: parent.width;

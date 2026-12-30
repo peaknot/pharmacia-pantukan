@@ -1,5 +1,5 @@
 import { BadgeTone } from "theme.slint";
-import { AppScreen, AppState } from "pos_globals.slint";
+import { AppScreen, AppState, PosState } from "pos_globals.slint";
 
 export enum LayoutMode { compact, medium, wide }
 export enum LayoutChoice { auto, compact, medium, wide }
@@ -36,10 +36,13 @@ export global Nav {
     in-out property <bool> eload-markup: false;
     in-out property <bool> inventory-filters-open: false;
 
+    out property <bool> pos-has-items: PosState.goods.length > 0 || PosState.loads.length > 0;
+    out property <bool> pos-cart-open: pos-cart && pos-has-items;
+
     pure public function detail-open() -> bool {
         return (AppState.screen == AppScreen.inventory && inventory-detail)
             || (AppState.screen == AppScreen.sales && sales-detail)
-            || (AppState.screen == AppScreen.pos && pos-cart);
+            || (AppState.screen == AppScreen.pos && pos-cart-open);
     }
 
     public function back() {

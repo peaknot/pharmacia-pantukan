@@ -119,6 +119,13 @@ export component MainWindow inherits Window {
     private property <ThemePreference> watched-theme: Theme.preference;
     changed watched-theme => { Theme.sync-palette(); }
 
+    private property <bool> watched-pos-has-items: Nav.pos-has-items;
+    changed watched-pos-has-items => {
+        if (!self.watched-pos-has-items && Nav.pos-cart) {
+            Nav.pos-cart = false;
+        }
+    }
+
     private property <string> active-banner-text: AppState.screen == AppScreen.pos
         ? PosState.banner-text
         : AppState.screen == AppScreen.sales ? SalesState.banner-text

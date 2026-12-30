@@ -13,11 +13,13 @@ use pharmacia_ui::pos::PosController;
 use pharmacia_ui::sales::SalesController;
 use pharmacia_ui::time::Clock;
 use pharmacia_ui::{
-    Layout, LayoutChoice, MainWindow, PosActions, PosModalKind, PosState, SharedConn, app,
+    Layout, LayoutChoice, MainWindow, Nav, PosActions, PosModalKind, PosState, SharedConn, app,
 };
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, PlatformError, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, Model, PhysicalSize, Rgb8Pixel, SharedString};
+use slint::platform::{
+    Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
+};
+use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel, SharedString};
 
 thread_local! {
     static LAST_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
@@ -54,6 +56,33 @@ fn render_frame(msw: &MinimalSoftwareWindow) {
     msw.draw_if_needed(|renderer| {
         renderer.render(&mut buffer, width as usize);
     });
+}
+
+fn render_frame_pixels(msw: &MinimalSoftwareWindow) -> (u32, u32, Vec<Rgb8Pixel>) {
+    let size = msw.size();
+    let width = size.width.max(1);
+    let height = size.height.max(1);
+    let mut buffer = vec![Rgb8Pixel::new(0, 0, 0); (width * height) as usize];
+    msw.request_redraw();
+    msw.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, width as usize);
+    });
+    (width, height, buffer)
+}
+
+fn click_at(msw: &MinimalSoftwareWindow, x: f32, y: f32) {
+    let position = LogicalPosition::new(x, y);
+    msw.dispatch_event(WindowEvent::PointerMoved { position });
+    msw.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    msw.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    slint::platform::update_timers_and_animations();
+    render_frame(msw);
 }
 
 fn send_key(msw: &MinimalSoftwareWindow, text: impl Into<SharedString>) {
@@ -416,4 +445,109 @@ fn pos_search_autofocus_respects_touch_mode_while_modals_focus_first_input() {
     // Post-checkout refocus must also stay suppressed on touch screens.
     type_text(&msw, "y");
     assert_eq!(pos.get_search_query().as_str(), "");
+}
+
+#[test]
+fn compact_cart_summary_bar_hides_when_empty_and_closes_open_cart_on_clear() {
+    let (ui, msw, _shared, _clock) = setup_app(PhysicalSize::new(390, 844), LayoutChoice::Compact);
+    assert!(ui.global::<Layout>().get_compact());
+
+    let pos = ui.global::<PosState>();
+    let actions = ui.global::<PosActions>();
+    let nav = ui.global::<Nav>();
+    let accent = Rgb8Pixel::new(0x0E, 0x6B, 0x50);
+
+    // 1. Initial empty state: CartSummaryBar must not be mounted at y=740..792.
+    assert_eq!(pos.get_goods().row_count(), 0);
+    assert_eq!(pos.get_loads().row_count(), 0);
+    assert!(!nav.get_pos_has_items());
+    assert!(!nav.get_pos_cart());
+    assert!(!nav.get_pos_cart_open());
+    assert!(!nav.invoke_detail_open());
+
+    let (width, _height, pixels) = render_frame_pixels(&msw);
+    assert_ne!(
+        pixels[766 * width as usize + 16],
+        accent,
+        "empty cart must not render accent CartSummaryBar"
+    );
+
+    click_at(&msw, 195.0, 766.0);
+    assert!(
+        !nav.get_pos_cart(),
+        "clicking summary bar region on empty cart must not open cart"
+    );
+    assert!(!nav.invoke_detail_open());
+
+    // 2. Goods added: CartSummaryBar renders and tapping it opens the compact cart.
+    let sellable_idx = (0..pos.get_products().row_count())
+        .find(|&i| pos.get_products().row_data(i).is_some_and(|p| p.can_add))
+        .expect("demo catalog has at least one sellable product") as i32;
+    actions.invoke_add_product(sellable_idx);
+    render_frame(&msw);
+    assert!(nav.get_pos_has_items());
+    assert!(!nav.get_pos_cart());
+    assert!(!nav.get_pos_cart_open());
+
+    let (width, _height, pixels) = render_frame_pixels(&msw);
+    assert_eq!(
+        pixels[766 * width as usize + 16],
+        accent,
+        "non-empty cart must render accent CartSummaryBar"
+    );
+
+    click_at(&msw, 195.0, 766.0);
+    assert!(nav.get_pos_cart());
+    assert!(nav.get_pos_cart_open());
+    assert!(nav.invoke_detail_open());
+
+    // 3. Remove/decrement last item while open: closes immediately and resets Nav.pos-cart.
+    actions.invoke_decrement_goods(0);
+    assert!(!nav.get_pos_has_items());
+    assert!(!nav.get_pos_cart_open());
+    assert!(!nav.invoke_detail_open());
+    render_frame(&msw);
+    slint::platform::update_timers_and_animations();
+    assert!(!nav.get_pos_cart());
+
+    // Adding a new item afterwards must stay on the catalog (must not auto-open cart).
+    actions.invoke_add_product(sellable_idx);
+    render_frame(&msw);
+    assert!(nav.get_pos_has_items());
+    assert!(!nav.get_pos_cart());
+    assert!(!nav.get_pos_cart_open());
+
+    // 4. Complete Sale from open cart closes cart and hides CartSummaryBar.
+    click_at(&msw, 195.0, 766.0);
+    assert!(nav.get_pos_cart_open());
+    actions.invoke_complete_sale();
+    render_frame(&msw);
+    slint::platform::update_timers_and_animations();
+    assert!(!nav.get_pos_has_items());
+    assert!(!nav.get_pos_cart());
+    assert!(!nav.get_pos_cart_open());
+    assert!(!nav.invoke_detail_open());
+
+    actions.invoke_dismiss_banner();
+    render_frame(&msw);
+
+    // 5. E-load-only cart shows CartSummaryBar; Cancel Sale closes open cart.
+    actions.invoke_open_add_load();
+    pos.set_load_phone("09171234567".into());
+    pos.set_load_amount("50".into());
+    actions.invoke_submit_load_form();
+    render_frame(&msw);
+    assert_eq!(pos.get_goods().row_count(), 0);
+    assert_eq!(pos.get_loads().row_count(), 1);
+    assert!(nav.get_pos_has_items());
+
+    click_at(&msw, 195.0, 766.0);
+    assert!(nav.get_pos_cart_open());
+    actions.invoke_cancel_sale();
+    render_frame(&msw);
+    slint::platform::update_timers_and_animations();
+    assert!(!nav.get_pos_has_items());
+    assert!(!nav.get_pos_cart());
+    assert!(!nav.get_pos_cart_open());
+    assert!(!nav.invoke_detail_open());
 }
