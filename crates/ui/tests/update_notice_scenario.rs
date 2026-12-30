@@ -1,13 +1,20 @@
+use std::cell::RefCell;
 use std::io::{self, Write};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use pharmacia_ui::settings::{self, Settings};
 use pharmacia_ui::update::{self, ReleaseInfo, UpdateStatus, Version};
-use pharmacia_ui::{MainWindow, SettingsState, UpdateActions, UpdateState, app};
+use pharmacia_ui::{
+    Layout, LayoutChoice, MainWindow, SettingsState, SettingsTab, UpdateActions, UpdateState, app,
+};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, PlatformError, WindowAdapter};
-use slint::{ComponentHandle, SharedString};
+use slint::platform::{Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel, SharedString};
+
+thread_local! {
+    static LAST_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
+}
 
 #[derive(Clone, Default)]
 struct SharedBuf(Arc<Mutex<Vec<u8>>>);
@@ -48,8 +55,35 @@ struct HeadlessPlatform;
 
 impl Platform for HeadlessPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        LAST_WINDOW.with(|slot| *slot.borrow_mut() = Some(window.clone()));
+        Ok(window)
     }
+}
+
+fn render_frame(msw: &MinimalSoftwareWindow) {
+    let size = msw.size();
+    let width = size.width.max(1);
+    let height = size.height.max(1);
+    let mut buffer = vec![Rgb8Pixel::new(0, 0, 0); (width * height) as usize];
+    msw.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, width as usize);
+    });
+}
+
+fn click_at(msw: &MinimalSoftwareWindow, x: f32, y: f32) {
+    let position = LogicalPosition::new(x, y);
+    msw.dispatch_event(WindowEvent::PointerMoved { position });
+    msw.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    msw.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    slint::platform::update_timers_and_animations();
+    render_frame(msw);
 }
 
 fn ensure_headless_platform() {
@@ -250,4 +284,71 @@ fn open_download_opens_allowed_url_and_surfaces_browser_error() {
         "expected INFO update download opened log, got: {ok_logs}"
     );
     assert_eq!(ui.global::<SettingsState>().get_error_text().as_str(), "");
+}
+
+#[test]
+fn settings_gear_and_update_pill_open_display_vs_system_tabs_and_switch_panes() {
+    ensure_headless_platform();
+    let ui = MainWindow::new().expect("main window");
+    let msw = LAST_WINDOW
+        .with(|slot| slot.borrow_mut().take())
+        .expect("MinimalSoftwareWindow created by HeadlessPlatform");
+    msw.set_size(PhysicalSize::new(1180, 760));
+    ui.global::<Layout>().set_choice(LayoutChoice::Auto);
+    app::bind_updates(&ui, true, |_| Ok(()));
+    ui.show().expect("show headless window");
+    render_frame(&msw);
+
+    let state = ui.global::<SettingsState>();
+
+    // Desktop TopBar Settings gear opens Display tab.
+    click_at(&msw, 1146.0, 28.0);
+    assert!(state.get_open());
+    assert_eq!(state.get_tab(), SettingsTab::Display);
+
+    // Close, mark update available, and click TopBar Update pill -> opens System tab.
+    state.set_open(false);
+    render_frame(&msw);
+    app::apply_update_status(
+        &ui,
+        &UpdateStatus::Available(ReleaseInfo {
+            version: Version::new(9, 0, 0),
+            notes: vec!["Faster search".into()],
+            download_url: format!(
+                "{}v9.0.0/pharmacia-pantukan-linux",
+                update::ALLOWED_DOWNLOAD_PREFIX
+            ),
+        }),
+    );
+    render_frame(&msw);
+    click_at(&msw, 1090.0, 28.0);
+    assert!(state.get_open());
+    assert_eq!(state.get_tab(), SettingsTab::System);
+
+    // Reopening via Settings gear returns to Display tab.
+    state.set_open(false);
+    render_frame(&msw);
+    click_at(&msw, 1146.0, 28.0);
+    assert!(state.get_open());
+    assert_eq!(state.get_tab(), SettingsTab::Display);
+
+    // Compact mobile CompactAppBar Update pill opens System tab; tabs switch panes.
+    msw.set_size(PhysicalSize::new(360, 760));
+    ui.global::<Layout>().set_choice(LayoutChoice::Compact);
+    state.set_open(false);
+    render_frame(&msw);
+    click_at(&msw, 270.0, 28.0);
+    assert!(state.get_open());
+    assert_eq!(state.get_tab(), SettingsTab::System);
+
+    click_at(&msw, 98.0, 107.0);
+    assert_eq!(state.get_tab(), SettingsTab::Display);
+    click_at(&msw, 262.0, 107.0);
+    assert_eq!(state.get_tab(), SettingsTab::System);
+
+    state.set_open(false);
+    render_frame(&msw);
+    click_at(&msw, 326.0, 28.0);
+    assert!(state.get_open());
+    assert_eq!(state.get_tab(), SettingsTab::Display);
 }

@@ -62,14 +62,27 @@ export global Nav {
     }
 }
 
+export enum SettingsTab { display, system }
+
 export global SettingsState {
     in-out property <bool> open: false;
+    in-out property <SettingsTab> tab: SettingsTab.display;
     in property <string> error-text;
     in property <string> db-path-text;
     in property <bool> can-backup: false;
     in property <string> backup-status-text;
     in property <BadgeTone> backup-status-tone: BadgeTone.neutral;
     in property <string> log-dir-text;
+
+    public function open-display() {
+        tab = SettingsTab.display;
+        open = true;
+    }
+
+    public function open-system() {
+        tab = SettingsTab.system;
+        open = true;
+    }
 }
 
 export global SettingsActions {

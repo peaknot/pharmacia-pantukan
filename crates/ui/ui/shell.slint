@@ -157,7 +157,7 @@ export component TopBar inherits Rectangle {
 
             update-pill-btn := AppButton {
                 text: "Update";
-                clicked => { SettingsState.open = true; }
+                clicked => { SettingsState.open-system(); }
             }
         }
 
@@ -167,7 +167,7 @@ export component TopBar inherits Rectangle {
             settings-btn := IconButton {
                 icon: @image-url("icons/settings.svg");
                 label-accessible: "Settings";
-                clicked => { SettingsState.open = true; }
+                clicked => { SettingsState.open-display(); }
             }
         }
     }
@@ -255,7 +255,7 @@ export component CompactAppBar inherits Rectangle {
 
             compact-update-pill-btn := AppButton {
                 text: "Update";
-                clicked => { SettingsState.open = true; }
+                clicked => { SettingsState.open-system(); }
             }
         }
 
@@ -265,7 +265,7 @@ export component CompactAppBar inherits Rectangle {
             compact-settings-btn := IconButton {
                 icon: @image-url("icons/settings.svg");
                 label-accessible: "Settings";
-                clicked => { SettingsState.open = true; }
+                clicked => { SettingsState.open-display(); }
             }
         }
     }
