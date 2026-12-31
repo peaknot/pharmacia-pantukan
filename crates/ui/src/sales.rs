@@ -869,7 +869,7 @@ mod tests {
         let mut pos_ctrl = PosController::with_clock(shared.clone(), fixed_now).unwrap();
         let mut inv_ctrl = InventoryController::with_shared_conn(shared, fixed_now).unwrap();
 
-        assert_eq!(pos_ctrl.snapshot().products[0].sellable_text.as_str(), "5");
+        assert_eq!(pos_ctrl.sellable_on_hand_at(0), Some(5));
         assert_eq!(inv_ctrl.snapshot().products[0].on_hand.as_str(), "5");
 
         sales_ctrl.open_refund_draft().unwrap();
@@ -923,7 +923,7 @@ mod tests {
         // Restored stock visible in POS and Inventory over SharedConn
         pos_ctrl.refresh().unwrap();
         inv_ctrl.refresh().unwrap();
-        assert_eq!(pos_ctrl.snapshot().products[0].sellable_text.as_str(), "7");
+        assert_eq!(pos_ctrl.sellable_on_hand_at(0), Some(7));
         assert_eq!(inv_ctrl.snapshot().products[0].on_hand.as_str(), "7");
 
         // Second refund for remaining 3 units

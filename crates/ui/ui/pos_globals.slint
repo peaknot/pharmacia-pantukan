@@ -10,9 +10,6 @@ export struct PosProductRow {
     subtitle: string,
     category-label: string,
     price: string,
-    sellable-text: string,
-    stock-pill-text: string,
-    stock-pill-tone: BadgeTone,
     can-add: bool,
 }
 
@@ -70,9 +67,6 @@ export global PosState {
             subtitle: "Biogesic · 500 mg tab · 10s",
             category-label: "Medicine",
             price: "₱5.00",
-            sellable-text: "35",
-            stock-pill-text: "Exp 2026-12-01",
-            stock-pill-tone: BadgeTone.warn,
             can-add: true,
         },
         {
@@ -80,9 +74,6 @@ export global PosState {
             subtitle: "Amoxil · 250 mg cap",
             category-label: "Medicine",
             price: "₱10.00",
-            sellable-text: "0",
-            stock-pill-text: "4 expired",
-            stock-pill-tone: BadgeTone.danger,
             can-add: false,
         },
         {
@@ -90,9 +81,6 @@ export global PosState {
             subtitle: "25g",
             category-label: "Food",
             price: "₱10.00",
-            sellable-text: "15",
-            stock-pill-text: "Exp 2027-02-15",
-            stock-pill-tone: BadgeTone.good,
             can-add: true,
         },
         {
@@ -100,9 +88,6 @@ export global PosState {
             subtitle: "500 ml",
             category-label: "Beverage",
             price: "—",
-            sellable-text: "0",
-            stock-pill-text: "Out of stock",
-            stock-pill-tone: BadgeTone.neutral,
             can-add: false,
         },
     ];

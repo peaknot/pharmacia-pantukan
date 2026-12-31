@@ -268,28 +268,14 @@ fn sigkill_mid_sale_recovers_sent_load_releases_lock_and_cleans_stale_backup_tmp
         assert!(snap.can_complete);
         assert_eq!(snap.total_text.as_str(), "₱62.00");
 
-        let para_before = snap
-            .products
-            .iter()
-            .find(|p| p.name == "Paracetamol")
-            .expect("Paracetamol row")
-            .sellable_text
-            .clone();
-        assert_eq!(para_before.as_str(), "35");
+        assert_eq!(pos.sellable_on_hand("Paracetamol"), Some(35));
 
         pos.complete_current_sale()
             .expect("complete recovered sale");
 
         let after_snap = pos.snapshot();
         assert!(!after_snap.has_active_sale);
-        let para_after = after_snap
-            .products
-            .iter()
-            .find(|p| p.name == "Paracetamol")
-            .expect("Paracetamol row")
-            .sellable_text
-            .clone();
-        assert_eq!(para_after.as_str(), "33");
+        assert_eq!(pos.sellable_on_hand("Paracetamol"), Some(33));
 
         sales.refresh().expect("refresh sales");
         let sales_snap = sales.snapshot();
@@ -362,15 +348,7 @@ fn sigkill_mid_sale_with_pending_load_blocks_checkout_until_resolved() {
         pos.complete_current_sale()
             .expect("complete sale after resolving load");
 
-        let after_snap = pos.snapshot();
-        let para_after = after_snap
-            .products
-            .iter()
-            .find(|p| p.name == "Paracetamol")
-            .expect("Paracetamol row")
-            .sellable_text
-            .clone();
-        assert_eq!(para_after.as_str(), "34");
+        assert_eq!(pos.sellable_on_hand("Paracetamol"), Some(34));
 
         sales.refresh().expect("refresh sales");
         assert_eq!(sales.snapshot().sales.len(), 1);

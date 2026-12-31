@@ -1,7 +1,7 @@
 import { LineEdit, ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Layout } from "layout.slint";
-import { StatusPill, FilterChipBar, AppButton } from "components.slint";
+import { FilterChipBar, AppButton } from "components.slint";
 import { PosState, PosActions, PosProductRow } from "pos_globals.slint";
 
 component PosCatalogRowItem inherits Rectangle {
@@ -9,7 +9,7 @@ component PosCatalogRowItem inherits Rectangle {
     in property <PosProductRow> data;
     callback add-clicked();
 
-    private property <bool> stacked: root.width < 580px;
+    private property <bool> stacked: root.width < 440px;
 
     height: root.stacked ? max(72px, stacked-box.preferred-height) : 60px;
     background: touch.has-hover ? Theme.hover : transparent;
@@ -52,36 +52,12 @@ component PosCatalogRowItem inherits Rectangle {
         }
 
         Text {
-            width: 64px;
-            text: root.data.sellable-text;
-            font-size: 0.9375rem;
-            font-weight: 600;
-            color: root.data.can-add ? Theme.ink : Theme.ink-2;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-        }
-
-        Text {
             width: 72px;
             text: root.data.price;
             font-size: 0.9375rem;
             color: root.data.can-add ? Theme.ink : Theme.ink-2;
             horizontal-alignment: right;
             vertical-alignment: center;
-        }
-
-        HorizontalLayout {
-            width: 140px;
-            alignment: end;
-
-            VerticalLayout {
-                alignment: center;
-
-                if root.data.stock-pill-text != "" : StatusPill {
-                    text: root.data.stock-pill-text;
-                    tone: root.data.stock-pill-tone;
-                }
-            }
         }
 
         VerticalLayout {
@@ -126,29 +102,11 @@ component PosCatalogRowItem inherits Rectangle {
                 overflow: elide;
             }
 
-            FlexboxLayout {
-                cross-axis-alignment: center;
-                spacing: 6px;
-
-                Text {
-                    text: root.data.price;
-                    font-size: 0.9375rem;
-                    font-weight: 700;
-                    color: root.data.can-add ? Theme.ink : Theme.ink-2;
-                    vertical-alignment: center;
-                }
-
-                Text {
-                    text: "· \{root.data.sellable-text} sellable";
-                    font-size: 0.8125rem;
-                    color: Theme.ink-2;
-                    vertical-alignment: center;
-                }
-
-                if root.data.stock-pill-text != "" : StatusPill {
-                    text: root.data.stock-pill-text;
-                    tone: root.data.stock-pill-tone;
-                }
+            Text {
+                text: root.data.price;
+                font-size: 0.9375rem;
+                font-weight: 700;
+                color: root.data.can-add ? Theme.ink : Theme.ink-2;
             }
         }
 
@@ -251,7 +209,7 @@ export component PosCatalogPane inherits Rectangle {
         }
 
         // Column header
-        if root.width >= 580px : Rectangle {
+        if root.width >= 440px : Rectangle {
             height: 32px;
             background: Theme.surface-alt;
 
@@ -262,14 +220,12 @@ export component PosCatalogPane inherits Rectangle {
 
                 HeaderCell { horizontal-stretch: 1; text: "PRODUCT"; }
                 HeaderCell { width: 84px; text: "CATEGORY"; }
-                HeaderCell { width: 64px; text: "SELLABLE"; horizontal-alignment: right; }
                 HeaderCell { width: 72px; text: "PRICE"; horizontal-alignment: right; }
-                HeaderCell { width: 140px; text: "STOCK / EXPIRY"; horizontal-alignment: right; }
                 HeaderCell { width: 72px; text: "ACTION"; horizontal-alignment: right; }
             }
         }
 
-        if root.width < 580px : Rectangle {
+        if root.width < 440px : Rectangle {
             height: 1px;
             background: Theme.border;
         }

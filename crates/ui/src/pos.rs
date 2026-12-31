@@ -657,13 +657,19 @@ impl PosController {
         Ok(banner)
     }
 
-    pub fn snapshot(&self) -> PosSnapshot {
-        let today = self.clock.today();
-        let products = self
-            .catalog
+    pub fn sellable_on_hand(&self, product_name: &str) -> Option<u32> {
+        self.catalog
             .iter()
-            .map(|item| to_pos_product_row(item, today))
-            .collect();
+            .find(|item| item.product.name == product_name)
+            .map(|item| item.sellable_on_hand)
+    }
+
+    pub fn sellable_on_hand_at(&self, row: usize) -> Option<u32> {
+        self.catalog.get(row).map(|item| item.sellable_on_hand)
+    }
+
+    pub fn snapshot(&self) -> PosSnapshot {
+        let products = self.catalog.iter().map(to_pos_product_row).collect();
 
         let sale = self.current_sale.as_ref();
         let has_active_sale = sale.is_some();
@@ -1242,7 +1248,7 @@ mod tests {
             .iter()
             .position(|p| p.name == "Paracetamol")
             .unwrap();
-        assert_eq!(ctrl.snapshot().products[para_idx].sellable_text, "35");
+        assert_eq!(ctrl.sellable_on_hand("Paracetamol"), Some(35));
 
         ctrl.add_product_row(para_idx).unwrap();
         ctrl.increment_goods_row(0).unwrap();
@@ -1262,15 +1268,7 @@ mod tests {
         let msg = ctrl.complete_current_sale().unwrap();
         assert!(msg.contains("change ₱10.00"));
 
-        let after_para = ctrl
-            .snapshot()
-            .products
-            .iter()
-            .find(|p| p.name == "Paracetamol")
-            .unwrap()
-            .sellable_text
-            .clone();
-        assert_eq!(after_para, "33");
+        assert_eq!(ctrl.sellable_on_hand("Paracetamol"), Some(33));
     }
 
     #[test]
@@ -1373,7 +1371,7 @@ mod tests {
             PosController::with_local_clock(shared, Clock::with_tz(now_0730_ph, tz)).unwrap();
 
         let snap = ctrl.snapshot();
-        assert_eq!(snap.products[0].sellable_text.as_str(), "0");
+        assert_eq!(ctrl.sellable_on_hand_at(0), Some(0));
         assert!(!snap.products[0].can_add);
         let err = ctrl.add_product_row(0).unwrap_err();
         assert!(err.contains("no sellable stock"), "unexpected err: {err}");
@@ -1549,15 +1547,7 @@ mod tests {
         ctrl.edit_goods_row_qty_draft(0, "3");
         let msg = ctrl.complete_current_sale().unwrap();
         assert!(msg.contains("₱15.00"), "unexpected msg: {msg}");
-        let para_after = ctrl
-            .snapshot()
-            .products
-            .iter()
-            .find(|p| p.name == "Paracetamol")
-            .unwrap()
-            .sellable_text
-            .clone();
-        assert_eq!(para_after, "32");
+        assert_eq!(ctrl.sellable_on_hand("Paracetamol"), Some(32));
 
         // Holding flushes a valid uncommitted draft quantity and parks the sale.
         let para_idx = ctrl

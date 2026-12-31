@@ -246,17 +246,7 @@ pub enum CashEvaluation {
     Invalid(String),
 }
 
-pub fn to_pos_product_row(item: &SellableProduct, today: NaiveDate) -> PosProductRow {
-    let (stock_pill_text, stock_pill_tone) =
-        if item.sellable_on_hand == 0 && item.expired_on_hand > 0 {
-            (
-                slint::format!("{} expired", item.expired_on_hand),
-                BadgeTone::Danger,
-            )
-        } else {
-            format_expiry_status(item.sellable_on_hand, item.next_sellable_expiry, today, true)
-        };
-
+pub fn to_pos_product_row(item: &SellableProduct) -> PosProductRow {
     PosProductRow {
         name: item.product.name.as_str().into(),
         subtitle: format_subtitle(&item.product),
@@ -264,9 +254,6 @@ pub fn to_pos_product_row(item: &SellableProduct, today: NaiveDate) -> PosProduc
         price: item
             .price
             .map_or_else(|| "—".into(), |p| p.to_string().into()),
-        sellable_text: slint::format!("{}", item.sellable_on_hand),
-        stock_pill_text,
-        stock_pill_tone,
         can_add: item.sellable_on_hand > 0 && item.price.is_some(),
     }
 }
@@ -1256,7 +1243,6 @@ mod tests {
 
     #[test]
     fn pos_product_row_handles_sellable_expired_only_and_unpriced() {
-        let today = d(2026, 11, 27);
         let med = Product {
             id: ProductId::new(1),
             name: "Paracetamol".into(),
@@ -1270,55 +1256,41 @@ mod tests {
             status: ProductStatus::Active,
         };
 
-        let sellable = to_pos_product_row(
-            &SellableProduct {
-                product: med.clone(),
-                unit_cost: Some(cents("3.50")),
-                price: Some(cents("5.00")),
-                sellable_on_hand: 35,
-                expired_on_hand: 0,
-                next_sellable_expiry: Some(d(2026, 12, 1)),
-            },
-            today,
-        );
+        let sellable = to_pos_product_row(&SellableProduct {
+            product: med.clone(),
+            unit_cost: Some(cents("3.50")),
+            price: Some(cents("5.00")),
+            sellable_on_hand: 35,
+            expired_on_hand: 0,
+            next_sellable_expiry: Some(d(2026, 12, 1)),
+        });
+        assert_eq!(sellable.name, "Paracetamol");
+        assert_eq!(sellable.subtitle, "Biogesic · 500 mg tab · 10s");
+        assert_eq!(sellable.category_label, "Medicine");
         assert_eq!(sellable.price, "₱5.00");
-        assert_eq!(sellable.sellable_text, "35");
-        assert_eq!(sellable.stock_pill_text, "Exp 2026-12-01");
-        assert_eq!(sellable.stock_pill_tone, BadgeTone::Warn);
         assert!(sellable.can_add);
 
         // Expired-only product keeps fallback price but cannot be added in POS.
-        let expired_only = to_pos_product_row(
-            &SellableProduct {
-                product: med.clone(),
-                unit_cost: Some(cents("7.00")),
-                price: Some(cents("10.00")),
-                sellable_on_hand: 0,
-                expired_on_hand: 4,
-                next_sellable_expiry: None,
-            },
-            today,
-        );
+        let expired_only = to_pos_product_row(&SellableProduct {
+            product: med.clone(),
+            unit_cost: Some(cents("7.00")),
+            price: Some(cents("10.00")),
+            sellable_on_hand: 0,
+            expired_on_hand: 4,
+            next_sellable_expiry: None,
+        });
         assert_eq!(expired_only.price, "₱10.00");
-        assert_eq!(expired_only.sellable_text, "0");
-        assert_eq!(expired_only.stock_pill_text, "4 expired");
-        assert_eq!(expired_only.stock_pill_tone, BadgeTone::Danger);
         assert!(!expired_only.can_add);
 
-        let unstocked = to_pos_product_row(
-            &SellableProduct {
-                product: med,
-                unit_cost: None,
-                price: None,
-                sellable_on_hand: 0,
-                expired_on_hand: 0,
-                next_sellable_expiry: None,
-            },
-            today,
-        );
+        let unstocked = to_pos_product_row(&SellableProduct {
+            product: med,
+            unit_cost: None,
+            price: None,
+            sellable_on_hand: 0,
+            expired_on_hand: 0,
+            next_sellable_expiry: None,
+        });
         assert_eq!(unstocked.price, "—");
-        assert_eq!(unstocked.stock_pill_text, "Out of stock");
-        assert_eq!(unstocked.stock_pill_tone, BadgeTone::Neutral);
         assert!(!unstocked.can_add);
     }
 
