@@ -668,6 +668,24 @@ impl PosController {
         self.catalog.get(row).map(|item| item.sellable_on_hand)
     }
 
+    pub fn active_exit_prompt(&self) -> Option<SharedString> {
+        let sale = self.current_sale.as_ref()?;
+        if sale.goods.is_empty() && sale.loads.is_empty() {
+            return None;
+        }
+        if has_pending_loads(sale) {
+            Some(slint::format!(
+                "Sale #{} has a pending e-load in the cart. It stays saved and will resume next time you open the app.",
+                sale.id
+            ))
+        } else {
+            Some(slint::format!(
+                "Sale #{} is still open in the cart. Your items stay saved and will resume next time you open the app.",
+                sale.id
+            ))
+        }
+    }
+
     pub fn snapshot(&self) -> PosSnapshot {
         let products = self.catalog.iter().map(to_pos_product_row).collect();
 
@@ -1605,5 +1623,61 @@ mod tests {
         assert_eq!(snap.goods.len(), 1);
         assert_eq!(snap.goods[0].name, "Paracetamol");
         assert_eq!(snap.goods[0].qty_text, "1");
+    }
+
+    #[test]
+    fn active_exit_prompt_reflects_empty_open_goods_pending_load_and_closed_states() {
+        let mut conn = open_in_memory().unwrap();
+        seed_demo_if_empty(&mut conn, fixed_now()).unwrap();
+        let shared = Rc::new(RefCell::new(conn));
+        let mut ctrl = PosController::with_clock(shared, fixed_now).unwrap();
+
+        assert_eq!(ctrl.active_exit_prompt(), None);
+
+        let para_idx = ctrl
+            .snapshot()
+            .products
+            .iter()
+            .position(|p| p.name == "Paracetamol")
+            .unwrap();
+        ctrl.add_product_row(para_idx).unwrap();
+        let goods_prompt = ctrl
+            .active_exit_prompt()
+            .expect("open sale with goods should prompt");
+        assert!(
+            goods_prompt.contains("is still open in the cart"),
+            "unexpected prompt: {goods_prompt}"
+        );
+
+        ctrl.add_regular_load("09171234567", "50").unwrap();
+        let pending_prompt = ctrl
+            .active_exit_prompt()
+            .expect("open sale with pending load should prompt");
+        assert!(
+            pending_prompt.contains("has a pending e-load in the cart"),
+            "unexpected prompt: {pending_prompt}"
+        );
+
+        ctrl.resolve_load_sent(0, "REF-1").unwrap();
+        let resolved_prompt = ctrl
+            .active_exit_prompt()
+            .expect("open sale with resolved load should prompt");
+        assert!(
+            resolved_prompt.contains("is still open in the cart"),
+            "unexpected prompt: {resolved_prompt}"
+        );
+
+        ctrl.hold_current_sale().unwrap();
+        assert_eq!(ctrl.active_exit_prompt(), None);
+
+        ctrl.resume_held_row(0).unwrap();
+        assert!(ctrl.active_exit_prompt().is_some());
+        ctrl.complete_current_sale().unwrap();
+        assert_eq!(ctrl.active_exit_prompt(), None);
+
+        ctrl.add_product_row(para_idx).unwrap();
+        assert!(ctrl.active_exit_prompt().is_some());
+        ctrl.cancel_current_sale().unwrap();
+        assert_eq!(ctrl.active_exit_prompt(), None);
     }
 }

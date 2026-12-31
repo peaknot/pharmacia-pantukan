@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use pharmacia_core::db::{self, DbError};
 use pharmacia_core::eload::Network;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode,
+    VecModel, Weak,
+};
 
 use crate::SharedConn;
 use crate::eload::ELoadController;
@@ -24,6 +27,9 @@ use crate::{
     SaleDetailGoodsRow, SaleDetailLoadRow, SaleRefundHistoryRow, SalesActions, SalesModalKind,
     SalesState, SettingsActions, SettingsState, UpdateActions, UpdateState,
 };
+
+const DEFAULT_EXIT_PROMPT: &str =
+    "Close the app? Saved sales and inventory changes stay on this device.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BannerKind {
@@ -363,15 +369,32 @@ pub fn bind(
     );
     bind_inventory_actions(ui, &inv_ctrl, &inv_models, &inv_banner);
     bind_eload_actions(ui, &eload_ctrl, &eload_models, &eload_banner);
+    bind_exit_action(ui, || {
+        let _ = slint::quit_event_loop();
+    });
+}
+
+pub fn bind_exit_action(ui: &MainWindow, quit_fn: impl Fn() + 'static) {
+    let ui_w = ui.as_weak();
+    ui.global::<AppActions>().on_confirm_exit(move || {
+        if let Some(ui) = ui_w.upgrade() {
+            ui.global::<AppState>().set_exit_modal_open(false);
+        }
+        quit_fn();
+    });
 }
 
 fn bind_app_actions(ui: &MainWindow, ctx: AppContext) {
     let actions = ui.global::<AppActions>();
     let ui_w = ui.as_weak();
+    let pos_ctrl_for_exit = ctx.pos_ctrl.clone();
+    let pos_ctrl_for_close = ctx.pos_ctrl.clone();
 
     actions.on_select_screen(move |screen| {
         let Some(ui) = ui_w.upgrade() else { return };
-        ui.global::<AppState>().set_screen(screen);
+        let app_state = ui.global::<AppState>();
+        app_state.set_exit_modal_open(false);
+        app_state.set_screen(screen);
 
         ctx.resolve_row.set(None);
         ctx.sales_ctrl.borrow_mut().cancel_modal();
@@ -424,6 +447,48 @@ fn bind_app_actions(ui: &MainWindow, ctx: AppContext) {
             }
         }
     });
+
+    {
+        let ui_w = ui.as_weak();
+        actions.on_request_exit(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let detail = pos_ctrl_for_exit
+                .borrow()
+                .active_exit_prompt()
+                .unwrap_or_else(|| SharedString::from(DEFAULT_EXIT_PROMPT));
+            let state = ui.global::<AppState>();
+            state.set_exit_modal_detail(detail);
+            state.set_exit_modal_open(true);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        actions.on_cancel_exit(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            ui.global::<AppState>().set_exit_modal_open(false);
+        });
+    }
+
+    {
+        let ui_w = ui.as_weak();
+        ui.window().on_close_requested(move || {
+            let Some(ui) = ui_w.upgrade() else {
+                return CloseRequestResponse::HideWindow;
+            };
+            let state = ui.global::<AppState>();
+            if state.get_exit_modal_open() {
+                return CloseRequestResponse::KeepWindowShown;
+            }
+            if let Some(detail) = pos_ctrl_for_close.borrow().active_exit_prompt() {
+                state.set_exit_modal_detail(detail);
+                state.set_exit_modal_open(true);
+                CloseRequestResponse::KeepWindowShown
+            } else {
+                CloseRequestResponse::HideWindow
+            }
+        });
+    }
 }
 
 fn bind_pos_actions(

@@ -25,7 +25,7 @@ export component AlreadyRunningWindow inherits Window {
     FocusScope {
         init => { self.focus(); }
         capture-key-pressed(event) => {
-            if (event.text == Key.Escape || event.text == Key.Return) {
+            if (event.text == Key.Escape || event.text == Key.Back || event.text == Key.Return) {
                 root.close-requested();
                 return accept;
             }

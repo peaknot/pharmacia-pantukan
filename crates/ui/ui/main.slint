@@ -51,6 +51,7 @@ import {
 } from "sales_globals.slint";
 import { RefundModal } from "sales_modals.slint";
 import { SettingsModal } from "settings_modal.slint";
+import { ExitConfirmModal } from "exit_modal.slint";
 import { AlreadyRunningWindow } from "already_running.slint";
 
 export {
@@ -117,7 +118,12 @@ export component MainWindow inherits Window {
         : Layout.text-size == TextSize.large ? 14px
         : 16px;
 
-    init => { Layout.window-width = self.width; }
+    forward-focus: app-focus;
+
+    init => {
+        Layout.window-width = self.width;
+        root.restore-base-focus();
+    }
     changed width => { Layout.window-width = self.width; }
 
     private property <ThemePreference> watched-theme: Theme.preference;
@@ -127,6 +133,73 @@ export component MainWindow inherits Window {
     changed watched-pos-has-items => {
         if (!self.watched-pos-has-items && Nav.pos-cart) {
             Nav.pos-cart = false;
+        }
+    }
+
+    private property <bool> any-modal-open: AppState.exit-modal-open
+        || SettingsState.open
+        || (AppState.screen == AppScreen.pos && PosState.modal != PosModalKind.none)
+        || (AppState.screen == AppScreen.sales && SalesState.modal != SalesModalKind.none)
+        || (AppState.screen == AppScreen.inventory && InventoryState.modal != ModalKind.none)
+        || (AppState.screen == AppScreen.eload && ELoadState.modal != ELoadModalKind.none);
+
+    private property <int> overlay-layer: AppState.exit-modal-open ? 4
+        : SettingsState.open ? 3
+        : self.any-modal-open ? 2
+        : (Layout.compact && Nav.detail-open()) ? 1
+        : 0;
+    private property <int> prev-overlay-layer: 0;
+    changed overlay-layer => {
+        let prev = self.prev-overlay-layer;
+        self.prev-overlay-layer = self.overlay-layer;
+        if (self.overlay-layer < prev) {
+            if (self.overlay-layer == 0) {
+                root.restore-base-focus();
+            } else {
+                app-focus.focus();
+            }
+        }
+    }
+
+    private property <AppScreen> watched-screen: AppState.screen;
+    changed watched-screen => {
+        if (self.overlay-layer == 0) {
+            root.restore-base-focus();
+        }
+    }
+
+    private property <LayoutMode> watched-layout-mode: Layout.mode;
+    changed watched-layout-mode => {
+        if (self.overlay-layer == 0) {
+            root.restore-base-focus();
+        }
+    }
+
+    function restore-base-focus() {
+        if (!Layout.touch && AppState.screen == AppScreen.pos) {
+            PosState.search-focus-token += 1;
+        } else {
+            app-focus.focus();
+        }
+    }
+
+    public function handle-back() {
+        if (AppState.exit-modal-open) {
+            AppActions.cancel-exit();
+        } else if (SettingsState.open) {
+            SettingsState.open = false;
+        } else if (AppState.screen == AppScreen.pos && PosState.modal != PosModalKind.none) {
+            PosActions.close-modal();
+        } else if (AppState.screen == AppScreen.sales && SalesState.modal != SalesModalKind.none) {
+            SalesActions.close-modal();
+        } else if (AppState.screen == AppScreen.inventory && InventoryState.modal != ModalKind.none) {
+            InventoryActions.close-modal();
+        } else if (AppState.screen == AppScreen.eload && ELoadState.modal != ELoadModalKind.none) {
+            ELoadActions.close-modal();
+        } else if (Layout.compact && Nav.detail-open()) {
+            Nav.back();
+        } else {
+            AppActions.request-exit();
         }
     }
 
@@ -153,97 +226,138 @@ export component MainWindow inherits Window {
         }
     }
 
-    VerticalLayout {
-        padding-top: root.safe-area-insets.top;
-        padding-left: root.safe-area-insets.left;
-        padding-right: root.safe-area-insets.right;
-
-        if !Layout.compact : TopBar { }
-        if Layout.compact : CompactAppBar { }
-
-        if AppState.screen == AppScreen.pos : PosScreen { vertical-stretch: 1; }
-        if AppState.screen == AppScreen.sales : SalesScreen { vertical-stretch: 1; }
-        if AppState.screen == AppScreen.inventory : InventoryScreen { vertical-stretch: 1; }
-        if AppState.screen == AppScreen.eload : ELoadScreen { vertical-stretch: 1; }
-
-        if !Layout.compact : StatusBar {
-            banner-text: root.active-banner-text;
-            banner-tone: root.active-banner-tone;
-            bottom-inset: root.safe-area-insets.bottom;
-            dismiss-banner => { root.dismiss-active-banner(); }
+    app-focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        focus-on-click: true;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if (event.text == Key.Back) {
+                if (!event.repeat) {
+                    root.handle-back();
+                }
+                return accept;
+            }
+            if (event.text == Key.Escape && root.any-modal-open) {
+                if (!event.repeat) {
+                    root.handle-back();
+                }
+                return accept;
+            }
+            return reject;
+        }
+        capture-key-released(event) => {
+            if (event.text == Key.Back) {
+                return accept;
+            }
+            return reject;
         }
 
-        if Layout.compact && root.active-banner-text != "" : BannerStrip {
-            text: root.active-banner-text;
-            tone: root.active-banner-tone;
-            dismiss => { root.dismiss-active-banner(); }
+        VerticalLayout {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            padding-top: root.safe-area-insets.top;
+            padding-left: root.safe-area-insets.left;
+            padding-right: root.safe-area-insets.right;
+
+            if !Layout.compact : TopBar { }
+            if Layout.compact : CompactAppBar { }
+
+            if AppState.screen == AppScreen.pos : PosScreen { vertical-stretch: 1; }
+            if AppState.screen == AppScreen.sales : SalesScreen { vertical-stretch: 1; }
+            if AppState.screen == AppScreen.inventory : InventoryScreen { vertical-stretch: 1; }
+            if AppState.screen == AppScreen.eload : ELoadScreen { vertical-stretch: 1; }
+
+            if !Layout.compact : StatusBar {
+                banner-text: root.active-banner-text;
+                banner-tone: root.active-banner-tone;
+                bottom-inset: root.safe-area-insets.bottom;
+                dismiss-banner => { root.dismiss-active-banner(); }
+            }
+
+            if Layout.compact && root.active-banner-text != "" : BannerStrip {
+                text: root.active-banner-text;
+                tone: root.active-banner-tone;
+                dismiss => { root.dismiss-active-banner(); }
+            }
+
+            if Layout.compact : BottomNav {
+                bottom-inset: root.safe-area-insets.bottom;
+            }
         }
 
-        if Layout.compact : BottomNav {
-            bottom-inset: root.safe-area-insets.bottom;
+        if AppState.screen == AppScreen.inventory && (InventoryState.modal == ModalKind.create-product || InventoryState.modal == ModalKind.edit-product) : ProductModal {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
         }
-    }
 
-    if AppState.screen == AppScreen.inventory && (InventoryState.modal == ModalKind.create-product || InventoryState.modal == ModalKind.edit-product) : ProductModal {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if AppState.screen == AppScreen.inventory && InventoryState.modal == ModalKind.receive-batch : ReceiveBatchModal {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if AppState.screen == AppScreen.inventory && InventoryState.modal == ModalKind.receive-batch : ReceiveBatchModal {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if AppState.screen == AppScreen.inventory && InventoryState.modal == ModalKind.discard-batch : DiscardBatchModal {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if AppState.screen == AppScreen.inventory && InventoryState.modal == ModalKind.discard-batch : DiscardBatchModal {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.add-load : AddLoadModal {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.add-load : AddLoadModal {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.resolve-load : ResolveLoadModal {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.resolve-load : ResolveLoadModal {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.held-sales : HeldSalesModal {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if AppState.screen == AppScreen.pos && PosState.modal == PosModalKind.held-sales : HeldSalesModal {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if AppState.screen == AppScreen.sales && SalesState.modal == SalesModalKind.refund : RefundModal {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if AppState.screen == AppScreen.sales && SalesState.modal == SalesModalKind.refund : RefundModal {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if AppState.screen == AppScreen.eload && (ELoadState.modal == ELoadModalKind.create-promo || ELoadState.modal == ELoadModalKind.edit-promo) : PromoModal {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if AppState.screen == AppScreen.eload && (ELoadState.modal == ELoadModalKind.create-promo || ELoadState.modal == ELoadModalKind.edit-promo) : PromoModal {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if SettingsState.open : SettingsModal {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if SettingsState.open : SettingsModal {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
+        if AppState.exit-modal-open : ExitConfirmModal {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
     }
 }

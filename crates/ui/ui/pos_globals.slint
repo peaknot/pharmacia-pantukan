@@ -50,10 +50,15 @@ export struct HeldSaleRow {
 
 export global AppState {
     in-out property <AppScreen> screen: AppScreen.pos;
+    in-out property <bool> exit-modal-open: false;
+    in-out property <string> exit-modal-detail: "Close the app? Saved sales and inventory changes stay on this device.";
 }
 
 export global AppActions {
     callback select-screen(AppScreen);
+    callback request-exit();
+    callback cancel-exit();
+    callback confirm-exit();
 }
 
 export global PosState {

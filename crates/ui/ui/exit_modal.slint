@@ -1,0 +1,39 @@
+import { Theme } from "theme.slint";
+import { PrimaryButton, AppButton, ModalFrame } from "components.slint";
+import { AppState, AppActions } from "pos_globals.slint";
+
+export component ExitConfirmModal inherits ModalFrame {
+    title: "Exit Pharmacia Pantukan?";
+    card-width: 400px;
+    compact-fullscreen: false;
+    focus-frame: false;
+    escape => { AppActions.cancel-exit(); }
+
+    init => { exit-btn.focus(); }
+
+    VerticalLayout {
+        spacing: 16px;
+
+        Text {
+            text: AppState.exit-modal-detail;
+            font-size: 0.875rem;
+            color: Theme.ink-2;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            cancel-btn := AppButton {
+                text: "Cancel";
+                clicked => { AppActions.cancel-exit(); }
+            }
+
+            exit-btn := PrimaryButton {
+                text: "Exit";
+                clicked => { AppActions.confirm-exit(); }
+            }
+        }
+    }
+}

@@ -281,9 +281,7 @@ fn ten_consecutive_keyboard_checkouts_cover_search_eload_modals_draft_qty_hold_a
     assert_eq!(pos.get_modal(), PosModalKind::None);
     assert_eq!(pos.get_loads().row_count(), 0);
 
-    // After modal unmount focus resets to none; 2 Tabs reach pos-search-input
-    // (Settings gear, search input) when held-count == 0.
-    press_tabs(&msw, 2);
+    // Closing AddLoadModal restores focus to pos-search-input on desktop POS.
     type_text(&msw, "ibu");
     assert_eq!(pos.get_search_query().as_str(), "ibu");
     send_key(&msw, Key::Return);
@@ -383,9 +381,9 @@ fn ten_consecutive_keyboard_checkouts_cover_search_eload_modals_draft_qty_hold_a
     render_frame(&msw);
     assert_eq!(pos.get_total_text().as_str(), "₱64.00");
 
-    // ResolveLoadModal unmounted -> focus is none; 2 Tabs to search + 11 Tabs to cash-input
+    // Closing ResolveLoadModal restores focus to pos-search-input; 11 Tabs reach cash-input
     // (Cancel is disabled because this sale has a Sent e-load).
-    press_tabs(&msw, 13);
+    press_tabs(&msw, 11);
     type_text(&msw, "100");
     assert_eq!(pos.get_cash_input().as_str(), "100");
     assert_eq!(pos.get_change_text().as_str(), "₱36.00");
