@@ -1,11 +1,13 @@
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use slint::ComponentHandle;
 
 use crate::{
     AlreadyRunningWindow, Layout, LayoutChoice as SlintLayoutChoice, MainWindow,
+    NotificationTimeout as SlintNotificationTimeout, SettingsActions, SettingsState,
     TextSize as SlintTextSize, Theme, ThemePreference as SlintThemePreference, UpdateState,
 };
 
@@ -93,11 +95,51 @@ impl TextSize {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NotificationTimeout {
+    Sec3,
+    #[default]
+    Sec5,
+    Sec8,
+    Off,
+}
+
+impl NotificationTimeout {
+    pub const fn duration(self) -> Option<Duration> {
+        match self {
+            Self::Sec3 => Some(Duration::from_secs(3)),
+            Self::Sec5 => Some(Duration::from_secs(5)),
+            Self::Sec8 => Some(Duration::from_secs(8)),
+            Self::Off => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Sec3 => "3s",
+            Self::Sec5 => "5s",
+            Self::Sec8 => "8s",
+            Self::Off => "off",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "3s" => Some(Self::Sec3),
+            "5s" => Some(Self::Sec5),
+            "8s" => Some(Self::Sec8),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub theme: ThemeChoice,
     pub layout: LayoutChoice,
     pub text_size: TextSize,
+    pub notification_timeout: NotificationTimeout,
     pub update_check: bool,
 }
 
@@ -107,6 +149,7 @@ impl Default for Settings {
             theme: ThemeChoice::default(),
             layout: LayoutChoice::default(),
             text_size: TextSize::default(),
+            notification_timeout: NotificationTimeout::default(),
             update_check: true,
         }
     }
@@ -185,6 +228,15 @@ impl Settings {
                         settings.text_size = TextSize::default();
                     }
                 },
+                "notification_timeout" => match NotificationTimeout::parse(val) {
+                    Some(parsed) => settings.notification_timeout = parsed,
+                    None => {
+                        warnings.push(format!(
+                            "line {line_no}: invalid notification_timeout '{val}', using default"
+                        ));
+                        settings.notification_timeout = NotificationTimeout::default();
+                    }
+                },
                 "update_check" => match parse_on_off(val) {
                     Some(parsed) => settings.update_check = parsed,
                     None => {
@@ -204,10 +256,11 @@ impl Settings {
     pub fn to_file_string(&self) -> String {
         let update_check = if self.update_check { "on" } else { "off" };
         format!(
-            "# Pharmacia Pantukan settings\ntheme = {}\nlayout = {}\ntext_size = {}\nupdate_check = {}\n",
+            "# Pharmacia Pantukan settings\ntheme = {}\nlayout = {}\ntext_size = {}\nnotification_timeout = {}\nupdate_check = {}\n",
             self.theme.as_str(),
             self.layout.as_str(),
             self.text_size.as_str(),
+            self.notification_timeout.as_str(),
             update_check,
         )
     }
@@ -301,6 +354,15 @@ pub fn apply(ui: &MainWindow, settings: &Settings) {
         TextSize::Large => SlintTextSize::Large,
         TextSize::Larger => SlintTextSize::Larger,
     });
+    ui.global::<SettingsState>()
+        .set_notification_timeout(match settings.notification_timeout {
+            NotificationTimeout::Sec3 => SlintNotificationTimeout::Sec3,
+            NotificationTimeout::Sec5 => SlintNotificationTimeout::Sec5,
+            NotificationTimeout::Sec8 => SlintNotificationTimeout::Sec8,
+            NotificationTimeout::Off => SlintNotificationTimeout::Off,
+        });
+    ui.global::<SettingsActions>()
+        .invoke_notification_timeout_changed();
     ui.global::<UpdateState>()
         .set_check_enabled(settings.update_check);
 }
@@ -339,10 +401,17 @@ pub fn read(ui: &MainWindow) -> Settings {
         SlintTextSize::Large => TextSize::Large,
         SlintTextSize::Larger => TextSize::Larger,
     };
+    let notification_timeout = match ui.global::<SettingsState>().get_notification_timeout() {
+        SlintNotificationTimeout::Sec3 => NotificationTimeout::Sec3,
+        SlintNotificationTimeout::Sec5 => NotificationTimeout::Sec5,
+        SlintNotificationTimeout::Sec8 => NotificationTimeout::Sec8,
+        SlintNotificationTimeout::Off => NotificationTimeout::Off,
+    };
     Settings {
         theme,
         layout,
         text_size,
+        notification_timeout,
         update_check: ui.global::<UpdateState>().get_check_enabled(),
     }
 }
@@ -383,6 +452,7 @@ mod tests {
     fn parse_empty_returns_defaults_without_warnings() {
         let (parsed, warnings) = Settings::parse("");
         assert_eq!(parsed, Settings::default());
+        assert_eq!(parsed.notification_timeout, NotificationTimeout::Sec5);
         assert!(parsed.update_check);
         assert!(warnings.is_empty());
     }
@@ -397,25 +467,63 @@ mod tests {
             LayoutChoice::Wide,
         ];
         let sizes = [TextSize::Normal, TextSize::Large, TextSize::Larger];
+        let timeouts = [
+            NotificationTimeout::Sec3,
+            NotificationTimeout::Sec5,
+            NotificationTimeout::Sec8,
+            NotificationTimeout::Off,
+        ];
 
         for theme in themes {
             for layout in layouts {
                 for text_size in sizes {
-                    for update_check in [true, false] {
-                        let s = Settings {
-                            theme,
-                            layout,
-                            text_size,
-                            update_check,
-                        };
-                        let encoded = s.to_file_string();
-                        let (decoded, warnings) = Settings::parse(&encoded);
-                        assert_eq!(decoded, s);
-                        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+                    for notification_timeout in timeouts {
+                        for update_check in [true, false] {
+                            let s = Settings {
+                                theme,
+                                layout,
+                                text_size,
+                                notification_timeout,
+                                update_check,
+                            };
+                            let encoded = s.to_file_string();
+                            let (decoded, warnings) = Settings::parse(&encoded);
+                            assert_eq!(decoded, s);
+                            assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+                        }
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn parse_notification_timeout_values() {
+        let (sec3, warnings) = Settings::parse("notification_timeout = 3s\n");
+        assert_eq!(sec3.notification_timeout, NotificationTimeout::Sec3);
+        assert!(warnings.is_empty());
+
+        let (sec5, warnings) = Settings::parse("notification_timeout = 5S\n");
+        assert_eq!(sec5.notification_timeout, NotificationTimeout::Sec5);
+        assert!(warnings.is_empty());
+
+        let (sec8, warnings) = Settings::parse("notification_timeout = 8s\n");
+        assert_eq!(sec8.notification_timeout, NotificationTimeout::Sec8);
+        assert!(warnings.is_empty());
+
+        let (off, warnings) = Settings::parse("notification_timeout = OFF\n");
+        assert_eq!(off.notification_timeout, NotificationTimeout::Off);
+        assert!(warnings.is_empty());
+
+        let (invalid, warnings) =
+            Settings::parse("notification_timeout = 3s\nnotification_timeout = 10s\n");
+        assert_eq!(invalid.notification_timeout, NotificationTimeout::Sec5);
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("invalid notification_timeout '10s'"),
+            "unexpected warning: {}",
+            warnings[0]
+        );
     }
 
     #[test]
@@ -450,6 +558,7 @@ mod tests {
                 theme: ThemeChoice::Light,
                 layout: LayoutChoice::Auto,
                 text_size: TextSize::Normal,
+                notification_timeout: NotificationTimeout::Sec5,
                 update_check: true,
             }
         );
@@ -466,6 +575,7 @@ mod tests {
                 theme: ThemeChoice::Dark,
                 layout: LayoutChoice::Compact,
                 text_size: TextSize::Larger,
+                notification_timeout: NotificationTimeout::Sec5,
                 update_check: true,
             }
         );
@@ -488,6 +598,7 @@ text_size = huge
                 theme: ThemeChoice::Light,
                 layout: LayoutChoice::Auto,
                 text_size: TextSize::Normal,
+                notification_timeout: NotificationTimeout::Sec5,
                 update_check: true,
             }
         );
@@ -515,6 +626,7 @@ text_size = huge
             theme: ThemeChoice::Dark,
             layout: LayoutChoice::Medium,
             text_size: TextSize::Large,
+            notification_timeout: NotificationTimeout::Sec8,
             update_check: false,
         };
 

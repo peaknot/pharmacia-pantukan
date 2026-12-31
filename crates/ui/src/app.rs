@@ -1,10 +1,11 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use pharmacia_core::db::{self, DbError};
 use pharmacia_core::eload::Network;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 
 use crate::SharedConn;
 use crate::eload::ELoadController;
@@ -18,11 +19,107 @@ use crate::update::{self, UpdateStatus};
 use crate::{
     AppActions, AppScreen, AppState, BadgeTone, BatchRow, CartGoodsRow, CartLoadRow,
     CompletedSaleRow, ELoadActions, ELoadModalKind, ELoadPromoRow, ELoadState, HeldSaleRow,
-    InventoryActions, InventoryState, Layout, MainWindow, ModalKind, PosActions, PosModalKind,
-    PosProductRow, PosState, ProductRow, PromoOptionRow, RefundDraftRow, SaleDetailGoodsRow,
-    SaleDetailLoadRow, SaleRefundHistoryRow, SalesActions, SalesModalKind, SalesState,
-    SettingsActions, SettingsState, UpdateActions, UpdateState,
+    InventoryActions, InventoryState, Layout, MainWindow, ModalKind, NotificationTimeout,
+    PosActions, PosModalKind, PosProductRow, PosState, ProductRow, PromoOptionRow, RefundDraftRow,
+    SaleDetailGoodsRow, SaleDetailLoadRow, SaleRefundHistoryRow, SalesActions, SalesModalKind,
+    SalesState, SettingsActions, SettingsState, UpdateActions, UpdateState,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BannerKind {
+    AutoDismiss,
+    Pinned,
+}
+
+fn active_banner_ttl(ui: &MainWindow) -> Option<Duration> {
+    match ui.global::<SettingsState>().get_notification_timeout() {
+        NotificationTimeout::Sec3 => Some(Duration::from_secs(3)),
+        NotificationTimeout::Sec5 => Some(Duration::from_secs(5)),
+        NotificationTimeout::Sec8 => Some(Duration::from_secs(8)),
+        NotificationTimeout::Off => None,
+    }
+}
+
+struct ScreenBanner {
+    screen: &'static str,
+    timer: Timer,
+    kind: Cell<Option<BannerKind>>,
+    set_banner: fn(&MainWindow, BadgeTone, SharedString),
+    clear_banner: fn(&MainWindow),
+}
+
+impl ScreenBanner {
+    fn new(
+        screen: &'static str,
+        set_banner: fn(&MainWindow, BadgeTone, SharedString),
+        clear_banner: fn(&MainWindow),
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            screen,
+            timer: Timer::default(),
+            kind: Cell::new(None),
+            set_banner,
+            clear_banner,
+        })
+    }
+
+    fn sync_timer(self: &Rc<Self>, ui: &MainWindow) {
+        match (self.kind.get(), active_banner_ttl(ui)) {
+            (Some(BannerKind::AutoDismiss), Some(ttl)) => {
+                let ui_w = ui.as_weak();
+                let banner = Rc::downgrade(self);
+                self.timer.start(TimerMode::SingleShot, ttl, move || {
+                    if let Some(this) = banner.upgrade() {
+                        this.kind.set(None);
+                        if let Some(ui) = ui_w.upgrade() {
+                            (this.clear_banner)(&ui);
+                        }
+                    }
+                });
+            }
+            _ => {
+                self.timer.stop();
+            }
+        }
+    }
+
+    fn show_auto(self: &Rc<Self>, ui: &MainWindow, tone: BadgeTone, text: SharedString) {
+        self.kind.set(Some(BannerKind::AutoDismiss));
+        (self.set_banner)(ui, tone, text);
+        self.sync_timer(ui);
+    }
+
+    fn show_routine(
+        self: &Rc<Self>,
+        ui: &MainWindow,
+        tone: BadgeTone,
+        text: impl Into<SharedString>,
+    ) {
+        self.show_auto(ui, tone, text.into());
+    }
+
+    fn show_rejection(self: &Rc<Self>, ui: &MainWindow, message: &str) {
+        tracing::debug!(screen = self.screen, message, "ui action rejected");
+        self.show_auto(ui, BadgeTone::Danger, message.into());
+    }
+
+    fn show_pinned(&self, ui: &MainWindow, tone: BadgeTone, text: impl Into<SharedString>) {
+        self.kind.set(Some(BannerKind::Pinned));
+        self.timer.stop();
+        (self.set_banner)(ui, tone, text.into());
+    }
+
+    fn show_db_error(&self, ui: &MainWindow, err: &DbError) {
+        tracing::error!(screen = self.screen, error = %err, "ui database operation failed");
+        self.show_pinned(ui, BadgeTone::Danger, err.to_string());
+    }
+
+    fn dismiss(&self, ui: &MainWindow) {
+        self.kind.set(None);
+        self.timer.stop();
+        (self.clear_banner)(ui);
+    }
+}
 
 struct InventoryModels {
     products: Rc<VecModel<ProductRow>>,
@@ -93,12 +190,16 @@ impl SalesModels {
 struct AppContext {
     pos_ctrl: Rc<RefCell<PosController>>,
     pos_models: Rc<PosModels>,
+    pos_banner: Rc<ScreenBanner>,
     sales_ctrl: Rc<RefCell<SalesController>>,
     sales_models: Rc<SalesModels>,
+    sales_banner: Rc<ScreenBanner>,
     inv_ctrl: Rc<RefCell<InventoryController>>,
     inv_models: Rc<InventoryModels>,
+    inv_banner: Rc<ScreenBanner>,
     eload_ctrl: Rc<RefCell<ELoadController>>,
     eload_models: Rc<ELoadModels>,
+    eload_banner: Rc<ScreenBanner>,
     resolve_row: Rc<Cell<Option<usize>>>,
 }
 
@@ -117,7 +218,64 @@ pub fn bind(
     let sales_models = Rc::new(SalesModels::new());
     let inv_models = Rc::new(InventoryModels::new());
     let eload_models = Rc::new(ELoadModels::new());
+    let pos_banner = ScreenBanner::new(
+        "pos",
+        |ui, tone, text| {
+            let state = ui.global::<PosState>();
+            state.set_banner_tone(tone);
+            state.set_banner_text(text);
+        },
+        |ui| ui.global::<PosState>().set_banner_text(SharedString::new()),
+    );
+    let sales_banner = ScreenBanner::new(
+        "sales",
+        |ui, tone, text| {
+            let state = ui.global::<SalesState>();
+            state.set_banner_tone(tone);
+            state.set_banner_text(text);
+        },
+        |ui| ui.global::<SalesState>().set_banner_text(SharedString::new()),
+    );
+    let inv_banner = ScreenBanner::new(
+        "inventory",
+        |ui, tone, text| {
+            let state = ui.global::<InventoryState>();
+            state.set_banner_tone(tone);
+            state.set_banner_text(text);
+        },
+        |ui| {
+            ui.global::<InventoryState>()
+                .set_banner_text(SharedString::new())
+        },
+    );
+    let eload_banner = ScreenBanner::new(
+        "eload",
+        |ui, tone, text| {
+            let state = ui.global::<ELoadState>();
+            state.set_banner_tone(tone);
+            state.set_banner_text(text);
+        },
+        |ui| ui.global::<ELoadState>().set_banner_text(SharedString::new()),
+    );
     let resolve_row = Rc::new(Cell::new(None));
+
+    {
+        let ui_w = ui.as_weak();
+        let (pos_b, sales_b, inv_b, eload_b) = (
+            pos_banner.clone(),
+            sales_banner.clone(),
+            inv_banner.clone(),
+            eload_banner.clone(),
+        );
+        ui.global::<SettingsActions>()
+            .on_notification_timeout_changed(move || {
+                let Some(ui) = ui_w.upgrade() else { return };
+                pos_b.sync_timer(&ui);
+                sales_b.sync_timer(&ui);
+                inv_b.sync_timer(&ui);
+                eload_b.sync_timer(&ui);
+            });
+    }
 
     {
         let state = ui.global::<PosState>();
@@ -136,7 +294,7 @@ pub fn bind(
         let startup_banner = c.take_startup_banner();
         sync_pos_ui(ui, &c, &pos_models);
         if let Some((text, tone)) = startup_banner {
-            show_pos_banner(ui, tone, text);
+            pos_banner.show_pinned(ui, tone, text);
         }
     }
 
@@ -179,27 +337,32 @@ pub fn bind(
         AppContext {
             pos_ctrl: pos_ctrl.clone(),
             pos_models: pos_models.clone(),
+            pos_banner: pos_banner.clone(),
             sales_ctrl: sales_ctrl.clone(),
             sales_models: sales_models.clone(),
+            sales_banner: sales_banner.clone(),
             inv_ctrl: inv_ctrl.clone(),
             inv_models: inv_models.clone(),
+            inv_banner: inv_banner.clone(),
             eload_ctrl: eload_ctrl.clone(),
             eload_models: eload_models.clone(),
+            eload_banner: eload_banner.clone(),
             resolve_row: resolve_row.clone(),
         },
     );
-    bind_pos_actions(ui, &pos_ctrl, &pos_models, &resolve_row);
+    bind_pos_actions(ui, &pos_ctrl, &pos_models, &pos_banner, &resolve_row);
     bind_sales_actions(
         ui,
         &sales_ctrl,
         &sales_models,
+        &sales_banner,
         &pos_ctrl,
         &pos_models,
         &inv_ctrl,
         &inv_models,
     );
-    bind_inventory_actions(ui, &inv_ctrl, &inv_models);
-    bind_eload_actions(ui, &eload_ctrl, &eload_models);
+    bind_inventory_actions(ui, &inv_ctrl, &inv_models, &inv_banner);
+    bind_eload_actions(ui, &eload_ctrl, &eload_models, &eload_banner);
 }
 
 fn bind_app_actions(ui: &MainWindow, ctx: AppContext) {
@@ -232,21 +395,21 @@ fn bind_app_actions(ui: &MainWindow, ctx: AppContext) {
                 let mut c = ctx.sales_ctrl.borrow_mut();
                 match c.refresh() {
                     Ok(()) => sync_sales_ui(&ui, &c, &ctx.sales_models),
-                    Err(err) => show_sales_db_error(&ui, &err),
+                    Err(err) => ctx.sales_banner.show_db_error(&ui, &err),
                 }
             }
             AppScreen::Pos => {
                 let mut c = ctx.pos_ctrl.borrow_mut();
                 match c.refresh() {
                     Ok(()) => sync_pos_ui(&ui, &c, &ctx.pos_models),
-                    Err(err) => show_pos_db_error(&ui, &err),
+                    Err(err) => ctx.pos_banner.show_db_error(&ui, &err),
                 }
             }
             AppScreen::Inventory => {
                 let mut c = ctx.inv_ctrl.borrow_mut();
                 match c.refresh() {
                     Ok(()) => sync_inventory_ui(&ui, &c, &ctx.inv_models),
-                    Err(err) => show_inventory_db_error(&ui, &err),
+                    Err(err) => ctx.inv_banner.show_db_error(&ui, &err),
                 }
             }
             AppScreen::Eload => {
@@ -256,7 +419,7 @@ fn bind_app_actions(ui: &MainWindow, ctx: AppContext) {
                         sync_eload_ui(&ui, &c, &ctx.eload_models);
                         sync_eload_markup_inputs(&ui, &c);
                     }
-                    Err(err) => show_eload_db_error(&ui, &err),
+                    Err(err) => ctx.eload_banner.show_db_error(&ui, &err),
                 }
             }
         }
@@ -267,39 +430,45 @@ fn bind_pos_actions(
     ui: &MainWindow,
     ctrl: &Rc<RefCell<PosController>>,
     models: &Rc<PosModels>,
+    banner: &Rc<ScreenBanner>,
     resolve_row: &Rc<Cell<Option<usize>>>,
 ) {
     let actions = ui.global::<PosActions>();
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_search_edited(move |text| {
-            run_pos_db(&ui_w, &ctrl, &models, |c| c.set_query(text.to_string()));
+            run_pos_db(&ui_w, &ctrl, &models, &banner, |c| {
+                c.set_query(text.to_string())
+            });
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_submit_search(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
             match c.add_first_sellable_match() {
-                Ok(banner) => {
-                    show_pos_banner(&ui, BadgeTone::Good, banner);
+                Ok(msg) => {
+                    banner.show_routine(&ui, BadgeTone::Good, msg);
                     sync_pos_ui(&ui, &c, &models);
                 }
-                Err(msg) => show_pos_error(&ui, &msg),
+                Err(msg) => banner.show_rejection(&ui, &msg),
             }
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_clear_filters(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
             if let Err(err) = c.clear_filters() {
-                show_pos_db_error(&ui, &err);
+                banner.show_db_error(&ui, &err);
                 return;
             }
             let state = ui.global::<PosState>();
@@ -310,30 +479,34 @@ fn bind_pos_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_category_changed(move |idx| {
-            run_pos_db(&ui_w, &ctrl, &models, |c| c.set_category_index(idx));
+            run_pos_db(&ui_w, &ctrl, &models, &banner, |c| c.set_category_index(idx));
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_add_product(move |idx| {
-            run_pos_row(&ui_w, &ctrl, &models, idx, PosController::add_product_row);
+            run_pos_row(&ui_w, &ctrl, &models, &banner, idx, PosController::add_product_row);
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_increment_goods(move |idx| {
-            run_pos_row(&ui_w, &ctrl, &models, idx, PosController::increment_goods_row);
+            run_pos_row(&ui_w, &ctrl, &models, &banner, idx, PosController::increment_goods_row);
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_decrement_goods(move |idx| {
-            run_pos_row(&ui_w, &ctrl, &models, idx, PosController::decrement_goods_row);
+            run_pos_row(&ui_w, &ctrl, &models, &banner, idx, PosController::decrement_goods_row);
         });
     }
 
@@ -348,7 +521,8 @@ fn bind_pos_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_set_goods_qty(move |idx, val| {
             let Ok(row) = usize::try_from(idx) else {
                 return;
@@ -359,16 +533,17 @@ fn bind_pos_actions(
                 return;
             }
             if let Err(msg) = c.set_goods_row_qty(row, &val) {
-                show_pos_error(&ui, &msg);
+                banner.show_rejection(&ui, &msg);
             }
             sync_pos_ui(&ui, &c, &models);
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_remove_goods(move |idx| {
-            run_pos_row(&ui_w, &ctrl, &models, idx, PosController::remove_goods_row);
+            run_pos_row(&ui_w, &ctrl, &models, &banner, idx, PosController::remove_goods_row);
         });
     }
 
@@ -483,8 +658,13 @@ fn bind_pos_actions(
     }
 
     {
-        let (ui_w, ctrl, models, resolve_row) =
-            (ui.as_weak(), ctrl.clone(), models.clone(), resolve_row.clone());
+        let (ui_w, ctrl, models, banner, resolve_row) = (
+            ui.as_weak(),
+            ctrl.clone(),
+            models.clone(),
+            banner.clone(),
+            resolve_row.clone(),
+        );
         actions.on_confirm_mark_sent(move || {
             let Some(row) = resolve_row.get() else { return };
             let Some(ui) = ui_w.upgrade() else { return };
@@ -497,7 +677,7 @@ fn bind_pos_actions(
                     state.set_modal(PosModalKind::None);
                     state.set_form_error(SharedString::new());
                     state.set_resolve_reference(SharedString::new());
-                    show_pos_banner(&ui, BadgeTone::Good, "Marked e-load sent");
+                    banner.show_routine(&ui, BadgeTone::Good, "Marked e-load sent");
                     sync_pos_ui(&ui, &c, &models);
                 }
                 Err(err) => state.set_form_error(err.into()),
@@ -506,7 +686,8 @@ fn bind_pos_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_mark_load_failed(move |idx| {
             let Ok(row) = usize::try_from(idx) else {
                 return;
@@ -515,18 +696,19 @@ fn bind_pos_actions(
             let mut c = ctrl.borrow_mut();
             match c.resolve_load_failed(row) {
                 Ok(()) => {
-                    show_pos_banner(&ui, BadgeTone::Warn, "Marked e-load failed");
+                    banner.show_routine(&ui, BadgeTone::Warn, "Marked e-load failed");
                     sync_pos_ui(&ui, &c, &models);
                 }
-                Err(msg) => show_pos_error(&ui, &msg),
+                Err(msg) => banner.show_rejection(&ui, &msg),
             }
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_remove_load(move |idx| {
-            run_pos_row(&ui_w, &ctrl, &models, idx, PosController::remove_load_row);
+            run_pos_row(&ui_w, &ctrl, &models, &banner, idx, PosController::remove_load_row);
         });
     }
 
@@ -552,21 +734,22 @@ fn bind_pos_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_hold_sale(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let state = ui.global::<PosState>();
             let mut c = ctrl.borrow_mut();
             match c.hold_current_sale() {
                 Ok(()) => {
-                    show_pos_banner(&ui, BadgeTone::Warn, "Sale placed on hold");
+                    banner.show_routine(&ui, BadgeTone::Warn, "Sale placed on hold");
                     sync_pos_ui(&ui, &c, &models);
                     if !ui.global::<Layout>().get_touch() {
                         state.set_search_focus_token(state.get_search_focus_token().wrapping_add(1));
                     }
                 }
                 Err(msg) => {
-                    show_pos_error(&ui, &msg);
+                    banner.show_rejection(&ui, &msg);
                     sync_pos_ui(&ui, &c, &models);
                 }
             }
@@ -574,12 +757,13 @@ fn bind_pos_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_open_held_sales(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
             if let Err(err) = c.refresh() {
-                show_pos_db_error(&ui, &err);
+                banner.show_db_error(&ui, &err);
                 return;
             }
             sync_pos_ui(&ui, &c, &models);
@@ -590,7 +774,8 @@ fn bind_pos_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_resume_held_sale(move |idx| {
             let Ok(row) = usize::try_from(idx) else {
                 return;
@@ -606,19 +791,21 @@ fn bind_pos_actions(
                 }
                 Err(msg) => {
                     state.set_modal(PosModalKind::None);
-                    show_pos_error(&ui, &msg);
+                    banner.show_rejection(&ui, &msg);
                 }
             }
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_cancel_sale(move || {
             run_pos_banner_op(
                 &ui_w,
                 &ctrl,
                 &models,
+                &banner,
                 PosController::cancel_current_sale,
                 BadgeTone::Neutral,
                 "Sale cancelled",
@@ -627,22 +814,23 @@ fn bind_pos_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_complete_sale(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let state = ui.global::<PosState>();
             let mut c = ctrl.borrow_mut();
             c.set_cash_input(state.get_cash_input().to_string());
             match c.complete_current_sale() {
-                Ok(banner) => {
-                    show_pos_banner(&ui, BadgeTone::Good, banner);
+                Ok(msg) => {
+                    banner.show_routine(&ui, BadgeTone::Good, msg);
                     sync_pos_ui(&ui, &c, &models);
                     if !ui.global::<Layout>().get_touch() {
                         state.set_search_focus_token(state.get_search_focus_token().wrapping_add(1));
                     }
                 }
                 Err(msg) => {
-                    show_pos_error(&ui, &msg);
+                    banner.show_rejection(&ui, &msg);
                     sync_pos_ui(&ui, &c, &models);
                 }
             }
@@ -650,10 +838,10 @@ fn bind_pos_actions(
     }
 
     {
-        let ui_w = ui.as_weak();
+        let (ui_w, banner) = (ui.as_weak(), banner.clone());
         actions.on_dismiss_banner(move || {
             let Some(ui) = ui_w.upgrade() else { return };
-            ui.global::<PosState>().set_banner_text(SharedString::new());
+            banner.dismiss(&ui);
         });
     }
 }
@@ -662,23 +850,28 @@ fn bind_inventory_actions(
     ui: &MainWindow,
     ctrl: &Rc<RefCell<InventoryController>>,
     models: &Rc<InventoryModels>,
+    banner: &Rc<ScreenBanner>,
 ) {
     let actions = ui.global::<InventoryActions>();
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_search_edited(move |text| {
-            run_inventory_query(&ui_w, &ctrl, &models, |c| c.set_query(text.to_string()));
+            run_inventory_query(&ui_w, &ctrl, &models, &banner, |c| {
+                c.set_query(text.to_string())
+            });
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_clear_filters(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
             if let Err(err) = c.clear_filters() {
-                show_inventory_db_error(&ui, &err);
+                banner.show_db_error(&ui, &err);
                 return;
             }
             let state = ui.global::<InventoryState>();
@@ -691,40 +884,47 @@ fn bind_inventory_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_category_changed(move |idx| {
-            run_inventory_query(&ui_w, &ctrl, &models, |c| c.set_category_index(idx));
+            run_inventory_query(&ui_w, &ctrl, &models, &banner, |c| {
+                c.set_category_index(idx)
+            });
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_status_changed(move |idx| {
-            run_inventory_query(&ui_w, &ctrl, &models, |c| c.set_status_index(idx));
+            run_inventory_query(&ui_w, &ctrl, &models, &banner, |c| c.set_status_index(idx));
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_preset_changed(move |idx| {
-            run_inventory_query(&ui_w, &ctrl, &models, |c| c.set_preset_index(idx));
+            run_inventory_query(&ui_w, &ctrl, &models, &banner, |c| c.set_preset_index(idx));
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_sort_changed(move |idx| {
-            run_inventory_query(&ui_w, &ctrl, &models, |c| c.set_sort_index(idx));
+            run_inventory_query(&ui_w, &ctrl, &models, &banner, |c| c.set_sort_index(idx));
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_row_selected(move |idx| {
             let Ok(row) = usize::try_from(idx) else {
                 return;
             };
-            run_inventory_query(&ui_w, &ctrl, &models, |c| c.select_row(row));
+            run_inventory_query(&ui_w, &ctrl, &models, &banner, |c| c.select_row(row));
         });
     }
 
@@ -782,7 +982,7 @@ fn bind_inventory_actions(
     }
 
     {
-        let (ui_w, ctrl) = (ui.as_weak(), ctrl.clone());
+        let (ui_w, ctrl, banner) = (ui.as_weak(), ctrl.clone(), banner.clone());
         actions.on_open_discard_batch(move |idx| {
             let Ok(row) = usize::try_from(idx) else {
                 return;
@@ -796,7 +996,7 @@ fn bind_inventory_actions(
                     state.set_form_error(SharedString::new());
                     state.set_modal(ModalKind::DiscardBatch);
                 }
-                Err(err) => show_inventory_error(&ui, &err),
+                Err(err) => banner.show_rejection(&ui, &err),
             }
         });
     }
@@ -814,7 +1014,8 @@ fn bind_inventory_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_submit_product_form(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let state = ui.global::<InventoryState>();
@@ -834,8 +1035,7 @@ fn bind_inventory_actions(
                 Ok(msg) => {
                     state.set_modal(ModalKind::None);
                     state.set_form_error(SharedString::new());
-                    state.set_banner_tone(BadgeTone::Good);
-                    state.set_banner_text(msg.into());
+                    banner.show_routine(&ui, BadgeTone::Good, msg);
                     sync_inventory_ui(&ui, &c, &models);
                 }
                 Err(err) => {
@@ -846,7 +1046,8 @@ fn bind_inventory_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_submit_batch_form(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let state = ui.global::<InventoryState>();
@@ -860,12 +1061,15 @@ fn bind_inventory_actions(
                 Ok(batch) => {
                     state.set_modal(ModalKind::None);
                     state.set_form_error(SharedString::new());
-                    state.set_banner_tone(BadgeTone::Good);
-                    state.set_banner_text(slint::format!(
-                        "Received {} units ({}/unit)",
-                        batch.qty_received,
-                        batch.unit_cost
-                    ));
+                    banner.show_routine(
+                        &ui,
+                        BadgeTone::Good,
+                        slint::format!(
+                            "Received {} units ({}/unit)",
+                            batch.qty_received,
+                            batch.unit_cost
+                        ),
+                    );
                     sync_inventory_ui(&ui, &c, &models);
                 }
                 Err(err) => {
@@ -876,7 +1080,8 @@ fn bind_inventory_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_confirm_discard_batch(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let state = ui.global::<InventoryState>();
@@ -889,8 +1094,11 @@ fn bind_inventory_actions(
                     state.set_modal(ModalKind::None);
                     state.set_form_error(SharedString::new());
                     state.set_discard_batch_summary(SharedString::new());
-                    state.set_banner_tone(BadgeTone::Good);
-                    state.set_banner_text(slint::format!("Discarded {qty} expired {unit_word}"));
+                    banner.show_routine(
+                        &ui,
+                        BadgeTone::Good,
+                        slint::format!("Discarded {qty} expired {unit_word}"),
+                    );
                     sync_inventory_ui(&ui, &c, &models);
                 }
                 Err(err) => {
@@ -901,11 +1109,10 @@ fn bind_inventory_actions(
     }
 
     {
-        let ui_w = ui.as_weak();
+        let (ui_w, banner) = (ui.as_weak(), banner.clone());
         actions.on_dismiss_banner(move || {
             let Some(ui) = ui_w.upgrade() else { return };
-            ui.global::<InventoryState>()
-                .set_banner_text(SharedString::new());
+            banner.dismiss(&ui);
         });
     }
 }
@@ -915,13 +1122,14 @@ fn run_pos_db(
     ui_w: &Weak<MainWindow>,
     ctrl: &RefCell<PosController>,
     models: &PosModels,
+    banner: &ScreenBanner,
     op: impl FnOnce(&mut PosController) -> Result<(), DbError>,
 ) {
     let Some(ui) = ui_w.upgrade() else { return };
     let mut c = ctrl.borrow_mut();
     match op(&mut c) {
         Ok(()) => sync_pos_ui(&ui, &c, models),
-        Err(err) => show_pos_db_error(&ui, &err),
+        Err(err) => banner.show_db_error(&ui, &err),
     }
 }
 
@@ -929,6 +1137,7 @@ fn run_pos_row(
     ui_w: &Weak<MainWindow>,
     ctrl: &RefCell<PosController>,
     models: &PosModels,
+    banner: &Rc<ScreenBanner>,
     idx: i32,
     op: impl FnOnce(&mut PosController, usize) -> Result<(), String>,
 ) {
@@ -939,7 +1148,7 @@ fn run_pos_row(
     let mut c = ctrl.borrow_mut();
     match op(&mut c, row) {
         Ok(()) => sync_pos_ui(&ui, &c, models),
-        Err(msg) => show_pos_error(&ui, &msg),
+        Err(msg) => banner.show_rejection(&ui, &msg),
     }
 }
 
@@ -947,6 +1156,7 @@ fn run_pos_banner_op(
     ui_w: &Weak<MainWindow>,
     ctrl: &RefCell<PosController>,
     models: &PosModels,
+    banner_ctrl: &Rc<ScreenBanner>,
     op: impl FnOnce(&mut PosController) -> Result<(), String>,
     tone: BadgeTone,
     banner: &str,
@@ -955,10 +1165,10 @@ fn run_pos_banner_op(
     let mut c = ctrl.borrow_mut();
     match op(&mut c) {
         Ok(()) => {
-            show_pos_banner(&ui, tone, banner);
+            banner_ctrl.show_routine(&ui, tone, banner);
             sync_pos_ui(&ui, &c, models);
         }
-        Err(msg) => show_pos_error(&ui, &msg),
+        Err(msg) => banner_ctrl.show_rejection(&ui, &msg),
     }
 }
 
@@ -990,34 +1200,19 @@ fn sync_pos_ui(ui: &MainWindow, ctrl: &PosController, models: &PosModels) {
     }
 }
 
-fn show_pos_banner(ui: &MainWindow, tone: BadgeTone, text: impl Into<SharedString>) {
-    let state = ui.global::<PosState>();
-    state.set_banner_tone(tone);
-    state.set_banner_text(text.into());
-}
-
-fn show_pos_error(ui: &MainWindow, message: &str) {
-    tracing::debug!(screen = "pos", message, "ui action rejected");
-    show_pos_banner(ui, BadgeTone::Danger, message);
-}
-
-fn show_pos_db_error(ui: &MainWindow, err: &DbError) {
-    tracing::error!(screen = "pos", error = %err, "ui database operation failed");
-    show_pos_banner(ui, BadgeTone::Danger, err.to_string());
-}
-
 #[tracing::instrument(skip_all, fields(screen = "inventory"))]
 fn run_inventory_query(
     ui_w: &Weak<MainWindow>,
     ctrl: &RefCell<InventoryController>,
     models: &InventoryModels,
+    banner: &ScreenBanner,
     op: impl FnOnce(&mut InventoryController) -> Result<(), DbError>,
 ) {
     let Some(ui) = ui_w.upgrade() else { return };
     let mut c = ctrl.borrow_mut();
     match op(&mut c) {
         Ok(()) => sync_inventory_ui(&ui, &c, models),
-        Err(err) => show_inventory_db_error(&ui, &err),
+        Err(err) => banner.show_db_error(&ui, &err),
     }
 }
 
@@ -1031,22 +1226,6 @@ fn sync_inventory_ui(ui: &MainWindow, ctrl: &InventoryController, models: &Inven
     state.set_product_count(count);
     state.set_selected_row(snap.selected_row);
     state.set_detail(snap.detail);
-}
-
-fn show_inventory_banner_danger(ui: &MainWindow, message: impl Into<SharedString>) {
-    let state = ui.global::<InventoryState>();
-    state.set_banner_tone(BadgeTone::Danger);
-    state.set_banner_text(message.into());
-}
-
-fn show_inventory_error(ui: &MainWindow, message: &str) {
-    tracing::debug!(screen = "inventory", message, "ui action rejected");
-    show_inventory_banner_danger(ui, message);
-}
-
-fn show_inventory_db_error(ui: &MainWindow, err: &DbError) {
-    tracing::error!(screen = "inventory", error = %err, "ui database operation failed");
-    show_inventory_banner_danger(ui, err.to_string());
 }
 
 fn write_product_form(state: &InventoryState<'_>, values: &ProductFormValues) {
@@ -1077,37 +1256,44 @@ fn bind_eload_actions(
     ui: &MainWindow,
     ctrl: &Rc<RefCell<ELoadController>>,
     models: &Rc<ELoadModels>,
+    banner: &Rc<ScreenBanner>,
 ) {
     let actions = ui.global::<ELoadActions>();
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_search_edited(move |text| {
-            run_eload_query(&ui_w, &ctrl, &models, |c| c.set_query(text.to_string()));
+            run_eload_query(&ui_w, &ctrl, &models, &banner, |c| {
+                c.set_query(text.to_string())
+            });
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_brand_changed(move |idx| {
-            run_eload_query(&ui_w, &ctrl, &models, |c| c.set_brand_index(idx));
+            run_eload_query(&ui_w, &ctrl, &models, &banner, |c| c.set_brand_index(idx));
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_status_changed(move |idx| {
-            run_eload_query(&ui_w, &ctrl, &models, |c| c.set_status_index(idx));
+            run_eload_query(&ui_w, &ctrl, &models, &banner, |c| c.set_status_index(idx));
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_clear_filters(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
             if let Err(err) = c.clear_filters() {
-                show_eload_db_error(&ui, &err);
+                banner.show_db_error(&ui, &err);
                 return;
             }
             let state = ui.global::<ELoadState>();
@@ -1133,7 +1319,7 @@ fn bind_eload_actions(
     }
 
     {
-        let (ui_w, ctrl) = (ui.as_weak(), ctrl.clone());
+        let (ui_w, ctrl, banner) = (ui.as_weak(), ctrl.clone(), banner.clone());
         actions.on_open_edit_promo(move |idx| {
             let Ok(row) = usize::try_from(idx) else {
                 return;
@@ -1148,7 +1334,7 @@ fn bind_eload_actions(
                     state.set_form_error(SharedString::new());
                     state.set_modal(ELoadModalKind::EditPromo);
                 }
-                Err(err) => show_eload_error(&ui, &err),
+                Err(err) => banner.show_rejection(&ui, &err),
             }
         });
     }
@@ -1187,7 +1373,8 @@ fn bind_eload_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_submit_promo_form(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let state = ui.global::<ELoadState>();
@@ -1209,7 +1396,7 @@ fn bind_eload_actions(
                 Ok(msg) => {
                     state.set_modal(ELoadModalKind::None);
                     state.set_form_error(SharedString::new());
-                    show_eload_banner(&ui, BadgeTone::Good, msg);
+                    banner.show_routine(&ui, BadgeTone::Good, msg);
                     sync_eload_ui(&ui, &c, &models);
                 }
                 Err(err) => state.set_form_error(err.into()),
@@ -1218,12 +1405,14 @@ fn bind_eload_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_save_smart_markup(move || {
             save_network_markup(
                 &ui_w,
                 &ctrl,
                 &models,
+                &banner,
                 Network::Smart,
                 "Smart & TNT",
                 |s| s.get_smart_markup_input(),
@@ -1233,12 +1422,14 @@ fn bind_eload_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_save_globe_markup(move || {
             save_network_markup(
                 &ui_w,
                 &ctrl,
                 &models,
+                &banner,
                 Network::Globe,
                 "Globe & TM",
                 |s| s.get_globe_markup_input(),
@@ -1248,18 +1439,20 @@ fn bind_eload_actions(
     }
 
     {
-        let ui_w = ui.as_weak();
+        let (ui_w, banner) = (ui.as_weak(), banner.clone());
         actions.on_dismiss_banner(move || {
             let Some(ui) = ui_w.upgrade() else { return };
-            ui.global::<ELoadState>().set_banner_text(SharedString::new());
+            banner.dismiss(&ui);
         });
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn save_network_markup(
     ui_w: &Weak<MainWindow>,
     ctrl: &RefCell<ELoadController>,
     models: &ELoadModels,
+    banner: &Rc<ScreenBanner>,
     network: Network,
     label: &str,
     read_input: impl FnOnce(&ELoadState<'_>) -> SharedString,
@@ -1274,7 +1467,11 @@ fn save_network_markup(
         Ok(rate) => {
             state.set_markup_error(SharedString::new());
             write_input(&state, crate::format::format_markup_editable(rate));
-            show_eload_banner(&ui, BadgeTone::Good, slint::format!("Saved {label} markup ({rate})"));
+            banner.show_routine(
+                &ui,
+                BadgeTone::Good,
+                slint::format!("Saved {label} markup ({rate})"),
+            );
             sync_eload_ui(&ui, &c, models);
         }
         Err(msg) => state.set_markup_error(msg.into()),
@@ -1286,13 +1483,14 @@ fn run_eload_query(
     ui_w: &Weak<MainWindow>,
     ctrl: &RefCell<ELoadController>,
     models: &ELoadModels,
+    banner: &ScreenBanner,
     op: impl FnOnce(&mut ELoadController) -> Result<(), DbError>,
 ) {
     let Some(ui) = ui_w.upgrade() else { return };
     let mut c = ctrl.borrow_mut();
     match op(&mut c) {
         Ok(()) => sync_eload_ui(&ui, &c, models),
-        Err(err) => show_eload_db_error(&ui, &err),
+        Err(err) => banner.show_db_error(&ui, &err),
     }
 }
 
@@ -1316,22 +1514,6 @@ fn sync_eload_markup_inputs(ui: &MainWindow, ctrl: &ELoadController) {
     state.set_globe_markup_input(snap.globe_markup_editable);
 }
 
-fn show_eload_banner(ui: &MainWindow, tone: BadgeTone, text: impl Into<SharedString>) {
-    let state = ui.global::<ELoadState>();
-    state.set_banner_tone(tone);
-    state.set_banner_text(text.into());
-}
-
-fn show_eload_error(ui: &MainWindow, message: &str) {
-    tracing::debug!(screen = "eload", message, "ui action rejected");
-    show_eload_banner(ui, BadgeTone::Danger, message);
-}
-
-fn show_eload_db_error(ui: &MainWindow, err: &DbError) {
-    tracing::error!(screen = "eload", error = %err, "ui database operation failed");
-    show_eload_banner(ui, BadgeTone::Danger, err.to_string());
-}
-
 fn write_promo_form(state: &ELoadState<'_>, values: &PromoFormValues, price_preview: SharedString) {
     state.set_form_brand_index(values.brand_index);
     state.set_form_code(values.code.clone());
@@ -1351,10 +1533,12 @@ fn read_promo_form(state: &ELoadState<'_>) -> PromoFormValues {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bind_sales_actions(
     ui: &MainWindow,
     ctrl: &Rc<RefCell<SalesController>>,
     models: &Rc<SalesModels>,
+    banner: &Rc<ScreenBanner>,
     pos_ctrl: &Rc<RefCell<PosController>>,
     pos_models: &Rc<PosModels>,
     inv_ctrl: &Rc<RefCell<InventoryController>>,
@@ -1363,26 +1547,31 @@ fn bind_sales_actions(
     let actions = ui.global::<SalesActions>();
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_search_edited(move |text| {
-            run_sales_query(&ui_w, &ctrl, &models, |c| c.set_query(&text));
+            run_sales_query(&ui_w, &ctrl, &models, &banner, |c| c.set_query(&text));
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_date_filter_changed(move |idx| {
-            run_sales_query(&ui_w, &ctrl, &models, |c| c.set_date_filter_index(idx));
+            run_sales_query(&ui_w, &ctrl, &models, &banner, |c| {
+                c.set_date_filter_index(idx)
+            });
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_clear_filters(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
             if let Err(err) = c.clear_filters() {
-                show_sales_db_error(&ui, &err);
+                banner.show_db_error(&ui, &err);
                 return;
             }
             let state = ui.global::<SalesState>();
@@ -1393,14 +1582,16 @@ fn bind_sales_actions(
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_select_sale(move |idx| {
-            run_sales_query(&ui_w, &ctrl, &models, |c| c.select_row(idx));
+            run_sales_query(&ui_w, &ctrl, &models, &banner, |c| c.select_row(idx));
         });
     }
 
     {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
+        let (ui_w, ctrl, models, banner) =
+            (ui.as_weak(), ctrl.clone(), models.clone(), banner.clone());
         actions.on_open_refund(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let mut c = ctrl.borrow_mut();
@@ -1412,7 +1603,7 @@ fn bind_sales_actions(
                     sync_sales_draft(&ui, &c, &models);
                     state.set_modal(SalesModalKind::Refund);
                 }
-                Err(msg) => show_sales_error(&ui, &msg),
+                Err(msg) => banner.show_rejection(&ui, &msg),
             }
         });
     }
@@ -1453,10 +1644,11 @@ fn bind_sales_actions(
     }
 
     {
-        let (ui_w, ctrl, models, pos_ctrl, pos_models, inv_ctrl, inv_models) = (
+        let (ui_w, ctrl, models, banner, pos_ctrl, pos_models, inv_ctrl, inv_models) = (
             ui.as_weak(),
             ctrl.clone(),
             models.clone(),
+            banner.clone(),
             pos_ctrl.clone(),
             pos_models.clone(),
             inv_ctrl.clone(),
@@ -1477,16 +1669,16 @@ fn bind_sales_actions(
             };
 
             match result {
-                Ok(banner) => {
+                Ok(msg) => {
                     state.set_modal(SalesModalKind::None);
                     state.set_refund_reason(SharedString::new());
                     state.set_form_error(SharedString::new());
-                    show_sales_banner(&ui, BadgeTone::Good, banner);
+                    banner.show_routine(&ui, BadgeTone::Good, msg);
 
                     {
                         let mut pos = pos_ctrl.borrow_mut();
                         if let Err(err) = pos.refresh() {
-                            show_sales_db_error(&ui, &err);
+                            banner.show_db_error(&ui, &err);
                         } else {
                             sync_pos_ui(&ui, &pos, &pos_models);
                         }
@@ -1494,7 +1686,7 @@ fn bind_sales_actions(
                     {
                         let mut inv = inv_ctrl.borrow_mut();
                         if let Err(err) = inv.refresh() {
-                            show_sales_db_error(&ui, &err);
+                            banner.show_db_error(&ui, &err);
                         } else {
                             sync_inventory_ui(&ui, &inv, &inv_models);
                         }
@@ -1520,10 +1712,10 @@ fn bind_sales_actions(
     }
 
     {
-        let ui_w = ui.as_weak();
+        let (ui_w, banner) = (ui.as_weak(), banner.clone());
         actions.on_dismiss_banner(move || {
             let Some(ui) = ui_w.upgrade() else { return };
-            ui.global::<SalesState>().set_banner_text(SharedString::new());
+            banner.dismiss(&ui);
         });
     }
 }
@@ -1557,13 +1749,14 @@ fn run_sales_query(
     ui_w: &Weak<MainWindow>,
     ctrl: &RefCell<SalesController>,
     models: &SalesModels,
+    banner: &ScreenBanner,
     op: impl FnOnce(&mut SalesController) -> Result<(), DbError>,
 ) {
     let Some(ui) = ui_w.upgrade() else { return };
     let mut c = ctrl.borrow_mut();
     match op(&mut c) {
         Ok(()) => sync_sales_ui(&ui, &c, models),
-        Err(err) => show_sales_db_error(&ui, &err),
+        Err(err) => banner.show_db_error(&ui, &err),
     }
 }
 
@@ -1589,22 +1782,6 @@ fn sync_sales_draft(ui: &MainWindow, ctrl: &SalesController, models: &SalesModel
     models.refund_rows.set_vec(snap.refund_rows);
     ui.global::<SalesState>()
         .set_refund_total_preview(snap.refund_total_preview);
-}
-
-fn show_sales_banner(ui: &MainWindow, tone: BadgeTone, text: impl Into<SharedString>) {
-    let state = ui.global::<SalesState>();
-    state.set_banner_tone(tone);
-    state.set_banner_text(text.into());
-}
-
-fn show_sales_error(ui: &MainWindow, message: &str) {
-    tracing::debug!(screen = "sales", message, "ui action rejected");
-    show_sales_banner(ui, BadgeTone::Danger, message);
-}
-
-fn show_sales_db_error(ui: &MainWindow, err: &DbError) {
-    tracing::error!(screen = "sales", error = %err, "ui database operation failed");
-    show_sales_banner(ui, BadgeTone::Danger, err.to_string());
 }
 
 pub fn bind_settings(ui: &MainWindow, settings_path: PathBuf) {

@@ -63,10 +63,12 @@ export global Nav {
 }
 
 export enum SettingsTab { display, system }
+export enum NotificationTimeout { sec3, sec5, sec8, off }
 
 export global SettingsState {
     in-out property <bool> open: false;
     in-out property <SettingsTab> tab: SettingsTab.display;
+    in-out property <NotificationTimeout> notification-timeout: NotificationTimeout.sec5;
     in property <string> error-text;
     in property <string> db-path-text;
     in property <bool> can-backup: false;
@@ -88,6 +90,7 @@ export global SettingsState {
 export global SettingsActions {
     callback save();
     callback backup-now();
+    callback notification-timeout-changed();
 }
 
 export global UpdateState {

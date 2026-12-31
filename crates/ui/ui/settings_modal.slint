@@ -4,6 +4,7 @@ import {
     TextSize,
     Layout,
     SettingsTab,
+    NotificationTimeout,
     SettingsState,
     SettingsActions,
     UpdateState,
@@ -164,6 +165,26 @@ component DisplaySettingsPane inherits VerticalLayout {
 
 component SystemSettingsPane inherits VerticalLayout {
     spacing: 16px;
+
+    SettingGroup {
+        label: "Notifications";
+        hint: "Auto-close confirmations and action errors. Recovery and database alerts stay open.";
+
+        notification-timeout-control := SegmentedControl {
+            options: ["3s", "5s", "8s", "Off"];
+            current-index: SettingsState.notification-timeout == NotificationTimeout.sec3 ? 0
+                : SettingsState.notification-timeout == NotificationTimeout.sec8 ? 2
+                : SettingsState.notification-timeout == NotificationTimeout.off ? 3 : 1;
+            selected(idx) => {
+                SettingsState.notification-timeout = idx == 0 ? NotificationTimeout.sec3
+                    : idx == 2 ? NotificationTimeout.sec8
+                    : idx == 3 ? NotificationTimeout.off
+                    : NotificationTimeout.sec5;
+                SettingsActions.notification-timeout-changed();
+                SettingsActions.save();
+            }
+        }
+    }
 
     SettingGroup {
         label: "Database";
