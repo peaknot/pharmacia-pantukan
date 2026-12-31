@@ -90,7 +90,7 @@ component PosCatalogRowItem inherits Rectangle {
 
             add-btn := AppButton {
                 text: "+ Add";
-                enabled: root.data.can-add && !PosState.is-paused;
+                enabled: root.data.can-add;
                 clicked => { root.add-clicked(); }
             }
         }
@@ -157,7 +157,7 @@ component PosCatalogRowItem inherits Rectangle {
 
             AppButton {
                 text: "+ Add";
-                enabled: root.data.can-add && !PosState.is-paused;
+                enabled: root.data.can-add;
                 clicked => { root.add-clicked(); }
             }
         }
@@ -235,7 +235,6 @@ export component PosCatalogPane inherits Rectangle {
 
                 add-eload-btn := AppButton {
                     text: "+ Add E-Load";
-                    enabled: !PosState.is-paused;
                     clicked => { PosActions.open-add-load(); }
                 }
             }

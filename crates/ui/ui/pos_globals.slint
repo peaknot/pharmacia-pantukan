@@ -113,7 +113,6 @@ export global PosState {
     in property <string> sale-status-text: "Ongoing";
     in property <BadgeTone> sale-status-tone: BadgeTone.good;
     in property <bool> has-active-sale: true;
-    in property <bool> is-paused: false;
     in property <bool> can-hold: true;
     in property <bool> can-cancel: true;
     in property <bool> can-complete: false;
@@ -141,7 +140,7 @@ export global PosState {
             is-failed: false,
         },
     ];
-    in property <int> held-count: 1;
+    in property <int> held-count: 0;
 
     // Totals & UI-only cash calculator
     in property <string> total-text: "₱62.00";
@@ -213,10 +212,8 @@ export global PosActions {
     // Sale lifecycle & checkout
     callback cash-edited(string);
     callback hold-sale();
-    callback resume-paused();
     callback open-held-sales();
     callback resume-held-sale(int);
-    callback new-sale();
     callback cancel-sale();
     callback complete-sale();
     callback dismiss-banner();

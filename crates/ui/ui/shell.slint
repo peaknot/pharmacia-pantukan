@@ -110,27 +110,14 @@ export component TopBar inherits Rectangle {
 
         Rectangle { horizontal-stretch: 1; }
 
-        if AppState.screen == AppScreen.pos : HorizontalLayout {
-            spacing: 8px;
+        if AppState.screen == AppScreen.pos && PosState.held-count > 0 : VerticalLayout {
+            alignment: center;
 
-            VerticalLayout {
-                alignment: center;
-
-                held-sales-btn := AppButton {
-                    text: Layout.wide
-                        ? "Held Sales (\{PosState.held-count})"
-                        : "Held (\{PosState.held-count})";
-                    clicked => { PosActions.open-held-sales(); }
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-
-                new-sale-btn := AppButton {
-                    text: "+ New Sale";
-                    clicked => { PosActions.new-sale(); }
-                }
+            held-sales-btn := AppButton {
+                text: Layout.wide
+                    ? "Held Sales (\{PosState.held-count})"
+                    : "Held (\{PosState.held-count})";
+                clicked => { PosActions.open-held-sales(); }
             }
         }
 
@@ -210,25 +197,12 @@ export component CompactAppBar inherits Rectangle {
 
         Rectangle { horizontal-stretch: 1; }
 
-        if !Nav.detail-open() && AppState.screen == AppScreen.pos : HorizontalLayout {
-            spacing: 6px;
+        if !Nav.detail-open() && AppState.screen == AppScreen.pos && PosState.held-count > 0 : VerticalLayout {
+            alignment: center;
 
-            VerticalLayout {
-                alignment: center;
-
-                AppButton {
-                    text: "Held (\{PosState.held-count})";
-                    clicked => { PosActions.open-held-sales(); }
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-
-                AppButton {
-                    text: "+ New";
-                    clicked => { PosActions.new-sale(); }
-                }
+            AppButton {
+                text: "Held (\{PosState.held-count})";
+                clicked => { PosActions.open-held-sales(); }
             }
         }
 
@@ -361,7 +335,9 @@ export component StatusBar inherits Rectangle {
 
         Text {
             text: AppState.screen == AppScreen.pos
-                ? "\{PosState.product-count} active products · \{PosState.held-count} held"
+                ? (PosState.held-count > 0
+                    ? "\{PosState.product-count} active products · \{PosState.held-count} held"
+                    : "\{PosState.product-count} active products")
                 : AppState.screen == AppScreen.sales
                 ? "\{SalesState.sale-count} completed sales shown"
                 : AppState.screen == AppScreen.eload

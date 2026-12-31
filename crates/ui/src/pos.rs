@@ -43,7 +43,6 @@ pub struct PosSnapshot {
     pub sale_status_text: SharedString,
     pub sale_status_tone: BadgeTone,
     pub has_active_sale: bool,
-    pub is_paused: bool,
     pub can_hold: bool,
     pub can_cancel: bool,
     pub can_complete: bool,
@@ -306,9 +305,6 @@ impl PosController {
     }
 
     pub fn add_product_row(&mut self, row: usize) -> Result<(), String> {
-        if self.is_paused() {
-            return Err("Sale is paused; resume before editing.".to_owned());
-        }
         let item = self
             .catalog
             .get(row)
@@ -348,9 +344,6 @@ impl PosController {
     }
 
     pub fn add_first_sellable_match(&mut self) -> Result<SharedString, String> {
-        if self.is_paused() {
-            return Err("Sale is paused; resume before editing.".to_owned());
-        }
         if self.query.trim().is_empty() {
             return Err("Type a product search before pressing Enter to add.".to_owned());
         }
@@ -477,9 +470,6 @@ impl PosController {
     }
 
     pub fn add_regular_load(&mut self, phone_raw: &str, amount_raw: &str) -> Result<(), String> {
-        if self.is_paused() {
-            return Err("Sale is paused; resume before editing.".to_owned());
-        }
         let (brand, recipient, amount) =
             parse_regular_load_form(self.load_brand_index, phone_raw, amount_raw)?;
 
@@ -502,9 +492,6 @@ impl PosController {
     }
 
     pub fn add_promo_load(&mut self, promo_row: usize, phone_raw: &str) -> Result<(), String> {
-        if self.is_paused() {
-            return Err("Sale is paused; resume before editing.".to_owned());
-        }
         let promo = self
             .brand_promos
             .get(promo_row)
@@ -581,29 +568,12 @@ impl PosController {
         if sale.goods.is_empty() && sale.loads.is_empty() {
             return Err("Add an item or e-load before holding a sale.".to_owned());
         }
-        let updated = {
+        {
             let mut conn = self.conn.borrow_mut();
-            pause_sale(&mut conn, sale.id).map_err(|e| e.to_string())?
-        };
-        self.current_sale = Some(updated);
-        self.refresh().map_err(|e| e.to_string())
-    }
-
-    pub fn resume_current_sale(&mut self) -> Result<(), String> {
-        let sale = self
-            .current_sale
-            .as_ref()
-            .ok_or_else(|| "No paused sale to resume.".to_owned())?;
-        let updated = {
-            let mut conn = self.conn.borrow_mut();
-            resume_sale(&mut conn, sale.id).map_err(|e| e.to_string())?
-        };
-        self.current_sale = Some(updated);
-        self.refresh().map_err(|e| e.to_string())
-    }
-
-    pub fn start_new_sale(&mut self) -> Result<(), String> {
-        self.park_current_sale()?;
+            pause_sale(&mut conn, sale.id).map_err(|e| e.to_string())?;
+        }
+        self.current_sale = None;
+        self.draft_goods_qty.clear();
         self.cash_input.clear();
         self.refresh().map_err(|e| e.to_string())
     }
@@ -616,7 +586,7 @@ impl PosController {
             .clone();
 
         if self.current_sale.as_ref().is_some_and(|s| s.id == summary.id) {
-            return self.resume_current_sale();
+            return Ok(());
         }
 
         self.park_current_sale()?;
@@ -697,7 +667,6 @@ impl PosController {
 
         let sale = self.current_sale.as_ref();
         let has_active_sale = sale.is_some();
-        let is_paused = sale.is_some_and(|s| s.status == SaleStatus::Paused);
         let sale_label = match sale {
             Some(s) => slint::format!("Sale #{}", s.id),
             None => "New Sale".into(),
@@ -865,7 +834,6 @@ impl PosController {
             sale_status_text,
             sale_status_tone,
             has_active_sale,
-            is_paused,
             can_hold,
             can_cancel,
             can_complete,
@@ -879,12 +847,6 @@ impl PosController {
             promos,
             held_sales,
         }
-    }
-
-    fn is_paused(&self) -> bool {
-        self.current_sale
-            .as_ref()
-            .is_some_and(|s| s.status == SaleStatus::Paused)
     }
 
     fn ensure_open_sale(&mut self) -> Result<SaleId, String> {
@@ -1082,10 +1044,8 @@ mod tests {
         assert!(snap.can_complete);
         assert_eq!(snap.held_count, 1);
 
-        // Hold current sale on screen -> Start new sale -> Resume held sale.
+        // Hold current sale parks and clears the active cart -> Resume held sale.
         ctrl.hold_current_sale().unwrap();
-        assert!(ctrl.snapshot().is_paused);
-        ctrl.start_new_sale().unwrap();
         let fresh = ctrl.snapshot();
         assert!(!fresh.has_active_sale);
         assert_eq!(fresh.held_count, 2);
@@ -1599,7 +1559,7 @@ mod tests {
             .clone();
         assert_eq!(para_after, "32");
 
-        // Holding flushes a valid uncommitted draft quantity.
+        // Holding flushes a valid uncommitted draft quantity and parks the sale.
         let para_idx = ctrl
             .snapshot()
             .products
@@ -1610,12 +1570,15 @@ mod tests {
         ctrl.edit_goods_row_qty_draft(0, "2");
         ctrl.hold_current_sale().unwrap();
         let held = ctrl.snapshot();
-        assert!(held.is_paused);
-        assert_eq!(held.goods[0].qty_text, "2");
-        assert_eq!(held.total_text, "₱10.00");
+        assert!(!held.has_active_sale);
+        assert_eq!(held.held_count, 1);
+        assert_eq!(held.held_sales[0].total, "₱10.00");
 
-        // Invalid text blocks both complete and hold and keeps draft visible.
-        ctrl.resume_current_sale().unwrap();
+        // Resuming restores the flushed 2-unit line; invalid text blocks both complete and hold.
+        ctrl.resume_held_row(0).unwrap();
+        let resumed = ctrl.snapshot();
+        assert_eq!(resumed.goods[0].qty_text, "2");
+        assert_eq!(resumed.total_text, "₱10.00");
         ctrl.edit_goods_row_qty_draft(0, "abc");
         assert!(ctrl.complete_current_sale().is_err());
         assert!(ctrl.hold_current_sale().is_err());

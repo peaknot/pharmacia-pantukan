@@ -64,13 +64,11 @@ component CartGoodsItem inherits Rectangle {
             AppButton {
                 text: "-";
                 width: Layout.touch ? 44px : 36px;
-                enabled: !PosState.is-paused;
                 clicked => { PosActions.decrement-goods(root.index); }
             }
 
             LineEdit {
                 width: 56px;
-                enabled: !PosState.is-paused;
                 text: root.data.qty-text;
                 horizontal-alignment: center;
                 edited(val) => { PosActions.edit-goods-qty(root.index, val); }
@@ -85,7 +83,7 @@ component CartGoodsItem inherits Rectangle {
             AppButton {
                 text: "+";
                 width: Layout.touch ? 44px : 36px;
-                enabled: root.data.can-increment && !PosState.is-paused;
+                enabled: root.data.can-increment;
                 clicked => { PosActions.increment-goods(root.index); }
             }
 
@@ -93,7 +91,6 @@ component CartGoodsItem inherits Rectangle {
 
             AppButton {
                 text: "Remove";
-                enabled: !PosState.is-paused;
                 clicked => { PosActions.remove-goods(root.index); }
             }
         }
@@ -177,7 +174,6 @@ component CartLoadItem inherits Rectangle {
 
             AppButton {
                 text: "Remove";
-                enabled: !PosState.is-paused;
                 clicked => { PosActions.remove-load(root.index); }
             }
         }
@@ -230,16 +226,7 @@ export component PosCartPane inherits Rectangle {
                     spacing: 8px;
                     alignment: end;
 
-                    if PosState.is-paused : VerticalLayout {
-                        alignment: center;
-
-                        PrimaryButton {
-                            text: "Resume";
-                            clicked => { PosActions.resume-paused(); }
-                        }
-                    }
-
-                    if !PosState.is-paused : VerticalLayout {
+                    VerticalLayout {
                         alignment: center;
 
                         hold-sale-btn := AppButton {

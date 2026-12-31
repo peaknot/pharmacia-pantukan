@@ -377,10 +377,6 @@ fn bind_pos_actions(
         actions.on_open_add_load(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let state = ui.global::<PosState>();
-            if state.get_is_paused() {
-                show_pos_error(&ui, "Sale is paused; resume before editing.");
-                return;
-            }
             let c = ctrl.borrow();
             state.set_load_brand_index(c.load_brand_index());
             state.set_load_is_promo(false);
@@ -558,28 +554,22 @@ fn bind_pos_actions(
     {
         let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
         actions.on_hold_sale(move || {
-            run_pos_banner_op(
-                &ui_w,
-                &ctrl,
-                &models,
-                PosController::hold_current_sale,
-                BadgeTone::Warn,
-                "Sale placed on hold",
-            );
-        });
-    }
-
-    {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
-        actions.on_resume_paused(move || {
-            run_pos_banner_op(
-                &ui_w,
-                &ctrl,
-                &models,
-                PosController::resume_current_sale,
-                BadgeTone::Good,
-                "Sale resumed",
-            );
+            let Some(ui) = ui_w.upgrade() else { return };
+            let state = ui.global::<PosState>();
+            let mut c = ctrl.borrow_mut();
+            match c.hold_current_sale() {
+                Ok(()) => {
+                    show_pos_banner(&ui, BadgeTone::Warn, "Sale placed on hold");
+                    sync_pos_ui(&ui, &c, &models);
+                    if !ui.global::<Layout>().get_touch() {
+                        state.set_search_focus_token(state.get_search_focus_token().wrapping_add(1));
+                    }
+                }
+                Err(msg) => {
+                    show_pos_error(&ui, &msg);
+                    sync_pos_ui(&ui, &c, &models);
+                }
+            }
         });
     }
 
@@ -618,18 +608,6 @@ fn bind_pos_actions(
                     state.set_modal(PosModalKind::None);
                     show_pos_error(&ui, &msg);
                 }
-            }
-        });
-    }
-
-    {
-        let (ui_w, ctrl, models) = (ui.as_weak(), ctrl.clone(), models.clone());
-        actions.on_new_sale(move || {
-            let Some(ui) = ui_w.upgrade() else { return };
-            let mut c = ctrl.borrow_mut();
-            match c.start_new_sale() {
-                Ok(()) => sync_pos_ui(&ui, &c, &models),
-                Err(msg) => show_pos_error(&ui, &msg),
             }
         });
     }
@@ -999,7 +977,6 @@ fn sync_pos_ui(ui: &MainWindow, ctrl: &PosController, models: &PosModels) {
     state.set_sale_status_text(snap.sale_status_text);
     state.set_sale_status_tone(snap.sale_status_tone);
     state.set_has_active_sale(snap.has_active_sale);
-    state.set_is_paused(snap.is_paused);
     state.set_can_hold(snap.can_hold);
     state.set_can_cancel(snap.can_cancel);
     state.set_can_complete(snap.can_complete);
