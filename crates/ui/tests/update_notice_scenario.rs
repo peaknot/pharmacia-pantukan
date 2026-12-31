@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use pharmacia_ui::settings::{self, Settings};
 use pharmacia_ui::update::{self, ReleaseInfo, UpdateStatus, Version};
 use pharmacia_ui::{
-    Layout, LayoutChoice, MainWindow, SettingsState, SettingsTab, UpdateActions, UpdateState, app,
+    AppScreen, AppState, Layout, LayoutChoice, MainWindow, Nav, SettingsState, SettingsTab,
+    TextSize, UpdateActions, UpdateState, app,
 };
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent};
@@ -351,4 +352,118 @@ fn settings_gear_and_update_pill_open_display_vs_system_tabs_and_switch_panes() 
     click_at(&msw, 326.0, 28.0);
     assert!(state.get_open());
     assert_eq!(state.get_tab(), SettingsTab::Display);
+}
+
+fn render_frame_pixels(msw: &MinimalSoftwareWindow) -> (u32, u32, Vec<Rgb8Pixel>) {
+    let size = msw.size();
+    let width = size.width.max(1);
+    let height = size.height.max(1);
+    let mut buffer = vec![Rgb8Pixel::new(0, 0, 0); (width * height) as usize];
+    msw.request_redraw();
+    msw.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, width as usize);
+    });
+    (width, height, buffer)
+}
+
+fn has_accent_teal_in_rect(
+    pixels: &[Rgb8Pixel],
+    width: u32,
+    height: u32,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+) -> bool {
+    let x_end = x1.min(width);
+    let y_end = y1.min(height);
+    for y in y0..y_end {
+        for x in x0..x_end {
+            let p = pixels[(y * width + x) as usize];
+            if i16::from(p.g) > i16::from(p.r) + 25 && i16::from(p.b) > i16::from(p.r) + 15 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn phone_and_tablet_headers_render_accent_brand_and_keep_right_actions_clickable() {
+    ensure_headless_platform();
+    let ui = MainWindow::new().expect("create MainWindow");
+    let msw = LAST_WINDOW
+        .with(|slot| slot.borrow().clone())
+        .expect("MinimalSoftwareWindow created by HeadlessPlatform");
+    app::bind_updates(&ui, true, |_| Ok(()));
+    ui.show().expect("show headless window");
+
+    // Phone compact (360x760): brand shown on POS and Inventory roots, replaced by "‹ Back" in detail.
+    msw.set_size(PhysicalSize::new(360, 760));
+    ui.global::<Layout>().set_choice(LayoutChoice::Compact);
+    ui.global::<AppState>().set_screen(AppScreen::Pos);
+    let (w, h, px) = render_frame_pixels(&msw);
+    assert!(
+        has_accent_teal_in_rect(&px, w, h, 12, 12, 180, 44),
+        "expected teal Pharmacia Pantukan brand on phone POS top-left"
+    );
+
+    ui.global::<AppState>().set_screen(AppScreen::Inventory);
+    let (w, h, px) = render_frame_pixels(&msw);
+    assert!(
+        has_accent_teal_in_rect(&px, w, h, 12, 12, 180, 44),
+        "expected teal Pharmacia Pantukan brand on phone Inventory top-left"
+    );
+
+    ui.global::<Nav>().set_inventory_detail(true);
+    let (w, h, px) = render_frame_pixels(&msw);
+    assert!(
+        !has_accent_teal_in_rect(&px, w, h, 12, 12, 180, 44),
+        "expected Back button (neutral ink) instead of brand when phone detail view is open"
+    );
+
+    // Even with Update pill + Larger text at 360px, right-side Settings gear stays clickable.
+    ui.global::<Nav>().set_inventory_detail(false);
+    ui.global::<Layout>().set_text_size(TextSize::Larger);
+    app::apply_update_status(
+        &ui,
+        &UpdateStatus::Available(ReleaseInfo {
+            version: Version::new(9, 0, 0),
+            notes: vec!["Faster search".into()],
+            download_url: format!(
+                "{}v9.0.0/pharmacia-pantukan-linux",
+                update::ALLOWED_DOWNLOAD_PREFIX
+            ),
+        }),
+    );
+    render_frame(&msw);
+    click_at(&msw, 326.0, 28.0);
+    assert!(ui.global::<SettingsState>().get_open());
+    assert_eq!(ui.global::<SettingsState>().get_tab(), SettingsTab::Display);
+
+    // Tablet medium (640x900): brand shown top-left with + New, Update, and Settings clickable.
+    ui.global::<SettingsState>().set_open(false);
+    ui.global::<Layout>().set_text_size(TextSize::Normal);
+    msw.set_size(PhysicalSize::new(640, 900));
+    ui.global::<Layout>().set_choice(LayoutChoice::Medium);
+    ui.global::<AppState>().set_screen(AppScreen::Inventory);
+    let (w, h, px) = render_frame_pixels(&msw);
+    assert!(
+        has_accent_teal_in_rect(&px, w, h, 12, 12, 160, 48),
+        "expected teal Pharmacia Pantukan brand on tablet top-left"
+    );
+    click_at(&msw, 606.0, 30.0);
+    assert!(ui.global::<SettingsState>().get_open());
+    assert_eq!(ui.global::<SettingsState>().get_tab(), SettingsTab::Display);
+
+    ui.global::<SettingsState>().set_open(false);
+    ui.global::<Layout>().set_text_size(TextSize::Larger);
+    let (w, h, px) = render_frame_pixels(&msw);
+    assert!(
+        has_accent_teal_in_rect(&px, w, h, 12, 12, 160, 48),
+        "expected teal brand on tablet top-left even under Larger text"
+    );
+    click_at(&msw, 606.0, 30.0);
+    assert!(ui.global::<SettingsState>().get_open());
+    assert_eq!(ui.global::<SettingsState>().get_tab(), SettingsTab::Display);
 }

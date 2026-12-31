@@ -42,15 +42,18 @@ export component TopBar inherits Rectangle {
         padding-right: Layout.wide ? 16px : 12px;
         spacing: Layout.wide ? 12px : 8px;
 
-        if Layout.wide : Text {
+        brand-title := Text {
+            horizontal-stretch: 0;
             text: "Pharmacia Pantukan";
-            font-size: 1.125rem;
+            font-size: Layout.wide ? 1.125rem : 1.0625rem;
             font-weight: 700;
             color: Theme.accent;
             vertical-alignment: center;
+            overflow: elide;
         }
 
-        if Layout.wide : VerticalLayout {
+        VerticalLayout {
+            horizontal-stretch: 0;
             alignment: center;
 
             Rectangle {
@@ -61,10 +64,11 @@ export component TopBar inherits Rectangle {
         }
 
         VerticalLayout {
+            horizontal-stretch: 0;
             alignment: center;
 
             HorizontalLayout {
-                spacing: 6px;
+                spacing: Layout.wide ? 6px : 4px;
 
                 pos-tab := NavTab {
                     label: "POS";
@@ -125,7 +129,7 @@ export component TopBar inherits Rectangle {
             alignment: center;
 
             new-product-btn := PrimaryButton {
-                text: "+ New Product";
+                text: Layout.wide ? "+ New Product" : "+ New";
                 clicked => { InventoryActions.open-create-product(); }
             }
         }
@@ -134,7 +138,7 @@ export component TopBar inherits Rectangle {
             alignment: center;
 
             new-promo-btn := PrimaryButton {
-                text: "+ New Promo";
+                text: Layout.wide ? "+ New Promo" : "+ New";
                 clicked => { ELoadActions.open-create-promo(); }
             }
         }
@@ -185,14 +189,13 @@ export component CompactAppBar inherits Rectangle {
         }
 
         if !Nav.detail-open() : Text {
-            text: AppState.screen == AppScreen.pos ? "POS"
-                : AppState.screen == AppScreen.sales ? "Sales"
-                : AppState.screen == AppScreen.eload ? "E-Load"
-                : "Inventory";
+            horizontal-stretch: 0;
+            text: "Pharmacia Pantukan";
             font-size: 1.0625rem;
             font-weight: 700;
-            color: Theme.ink;
+            color: Theme.accent;
             vertical-alignment: center;
+            overflow: elide;
         }
 
         Rectangle { horizontal-stretch: 1; }

@@ -129,6 +129,7 @@ export component PrimaryButton inherits Rectangle {
     border-width: focus-scope.has-focus ? 2px : 0px;
     border-color: Theme.ink;
     min-height: Layout.touch-target;
+    min-width: label.preferred-width + 32px;
     preferred-width: label.preferred-width + 32px;
     animate background { duration: 150ms; }
     animate opacity { duration: 150ms; }
@@ -203,6 +204,7 @@ export component GhostButton inherits Rectangle {
     horizontal-stretch: 0;
     vertical-stretch: 0;
     min-height: Layout.touch-target;
+    min-width: label.preferred-width + 20px;
     preferred-width: label.preferred-width + 20px;
     border-radius: 6px;
     border-width: focus-scope.has-focus ? 2px : 0px;
@@ -326,10 +328,12 @@ export component NavTab inherits Rectangle {
     in property <bool> active;
     callback clicked();
 
+    horizontal-stretch: 0;
     background: root.active ? Theme.accent-tint : (touch.has-hover ? Theme.hover : transparent);
     border-radius: 6px;
     min-height: Layout.touch ? 42px : 34px;
-    preferred-width: text-label.preferred-width + 28px;
+    min-width: text-label.preferred-width + (Layout.wide ? 28px : 20px);
+    preferred-width: text-label.preferred-width + (Layout.wide ? 28px : 20px);
     animate background { duration: 150ms; }
 
     text-label := Text {
